@@ -25,9 +25,8 @@ def _parse_args() -> argparse.Namespace:
                    help="Where STEP/STL exports are written (default: output)")
     p.add_argument("--no-step", action="store_true", help="Skip STEP export")
     p.add_argument("--no-stl", action="store_true", help="Skip STL export")
-    p.add_argument("--print-spec", action="store_true", default=True,
-                   help="Print the generated PartSpec JSON")
-    p.add_argument("--no-print-spec", dest="print_spec", action="store_false")
+    p.add_argument("--no-print-spec", dest="print_spec", action="store_false",
+                   help="Don't print the generated PartSpec JSON")
     return p.parse_args()
 
 
@@ -81,7 +80,7 @@ def main() -> None:
     state = {"messages": [HumanMessage(content=prompt)]}
     result = graph.invoke(state)
 
-    if args.print_spec and "parts_spec" in result:
+    if args.print_spec and result.get("parts_spec"):
         print("\n=== PartSpec ===")
         print(json.dumps(result["parts_spec"], indent=2))
 

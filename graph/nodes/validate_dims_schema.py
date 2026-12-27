@@ -1,93 +1,10 @@
 from __future__ import annotations
 
-import math
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List
 
-
-def _bbox_from_base(spec_: Dict[str, Any]) -> Tuple[float, float, float]:
-    base = spec_.get("base", {}) or {}
-    btype = base.get("type")
-
-    if btype == "box":
-        size = base.get("size", {}) or {}
-        x = float(size.get("x", 0))
-        y = float(size.get("y", 0))
-        z = float(size.get("z", 0))
-        return x, y, z
-
-    if btype == "cylinder":
-        r = float(base.get("radius", 0))
-        h = float(base.get("height", 0))
-        return 2 * r, 2 * r, h
-
-    if btype == "revolve_profile":
-        prof = base.get("profile", []) or []
-        if not prof:
-            return 0.0, 0.0, 0.0
-        rs = [float(p.get("r", 0.0)) for p in prof if isinstance(p, dict)]
-        zs = [float(p.get("z", 0.0)) for p in prof if isinstance(p, dict)]
-        if not rs or not zs:
-            return 0.0, 0.0, 0.0
-        rmax = max(rs)
-        zmin = min(zs)
-        zmax = max(zs)
-        return 2 * rmax, 2 * rmax, (zmax - zmin)
-
-    if btype == "cone":
-        r_bot = float(base.get("radius", 0))
-        r_top = float(base.get("top_radius", 0))
-        h = float(base.get("height", 0))
-        rmax = max(r_bot, r_top)
-        return 2 * rmax, 2 * rmax, h
-
-    if btype == "sphere":
-        r = float(base.get("radius", 0))
-        return 2 * r, 2 * r, 2 * r
-
-    if btype == "polygon_prism":
-        r = float(base.get("radius", 0))
-        h = float(base.get("height", 0))
-        return 2 * r, 2 * r, h
-
-    if btype == "extrude_2d":
-        prof = base.get("profile_2d", []) or []
-        if not prof:
-            return 0.0, 0.0, 0.0
-        xs = [float(p.get("x", 0.0)) for p in prof if isinstance(p, dict)]
-        ys = [float(p.get("y", 0.0)) for p in prof if isinstance(p, dict)]
-        h = float(base.get("height", 0))
-        if not xs or not ys:
-            return 0.0, 0.0, 0.0
-        return (max(xs) - min(xs)), (max(ys) - min(ys)), h
-
-    if btype == "torus":
-        R = float(base.get("major_radius", 0))
-        r = float(base.get("minor_radius", 0))
-        return 2 * (R + r), 2 * (R + r), 2 * r
-
-    return 0.0, 0.0, 0.0
-
-
-def _rim_outer_radius_from_base(base: Dict[str, Any]) -> float:
-    """
-    Best-effort outer radius in spec units (before scaling).
-    - revolve_profile: max r from profile
-    - cylinder: radius
-    - box: half of max(x,y) (proxy upper bound)
-    """
-    btype = base.get("type")
-    if btype == "revolve_profile":
-        prof = base.get("profile", []) or []
-        rs = [float(p.get("r", 0.0)) for p in prof if isinstance(p, dict)]
-        return max(rs) if rs else 0.0
-    if btype == "cylinder":
-        return float(base.get("radius", 0.0))
-    if btype == "box":
-        size = base.get("size", {}) or {}
-        x = float(size.get("x", 0.0))
-        y = float(size.get("y", 0.0))
-        return max(x, y) / 2.0
-    return 0.0
+from graph.nodes.compiler import (
+    SUPPORTED_BASES, CADCompileError, base_bbox, pattern_points, polygon_area,
+)
 
 
 def _add_err(errs: List[Dict[str, Any]], path: str, msg: str, severity: str = "error") -> None:
@@ -105,16 +22,12 @@ def make_validate_partspec_node():
     def _node(state: Dict[str, Any]) -> Dict[str, Any]:
         spec = state.get("parts_spec")
 
-        # If spec generation already failed (e.g. ValidationError caught upstream),
-        # there's nothing to validate. Mark invalid with no errors so the graph
-        # routes to end via the existing `attempts >= max_repairs OR no errors`
-        # logic — the user-facing failure has already been recorded in
-        # state["unsupported_aspects"].
+        # Spec generation failed upstream (failure already recorded in
+        # state["unsupported_aspects"]); the router ends on a missing spec.
         if not spec:
             new_state = dict(state)
             new_state["is_valid"] = False
             new_state["validation_errors"] = []
-            new_state["repair_attempts"] = int(state.get("repair_attempts", 0)) + 999
             return new_state
 
         errs: List[Dict[str, Any]] = []
@@ -132,13 +45,10 @@ def make_validate_partspec_node():
         base = spec.get("base") or {}
         btype = base.get("type")
 
-        supported_bases = (
-            "box", "cylinder", "revolve_profile",
-            "cone", "sphere", "polygon_prism", "extrude_2d", "torus",
-        )
-        if btype not in supported_bases:
+        # Reachable when the LLM emits no base without a blocking clarification.
+        if btype not in SUPPORTED_BASES:
             _add_err(errs, "base.type",
-                     f"Unsupported base.type='{btype}'. Must be one of {supported_bases}.")
+                     f"Unsupported base.type='{btype}'. Must be one of {SUPPORTED_BASES}.")
         else:
             if btype == "box":
                 size = base.get("size", {}) or {}
@@ -170,10 +80,7 @@ def make_validate_partspec_node():
                              "For cylinder base, profile should be empty.", severity="warning")
 
             elif btype == "revolve_profile":
-                prof = base.get("profile", None)
-                if not isinstance(prof, list):
-                    _add_err(errs, "base.profile", "revolve_profile: profile must be a list of {r,z} points.")
-                    prof = []
+                prof = base.get("profile") or []
                 if len(prof) < 2:
                     _add_err(errs, "base.profile",
                              f"revolve_profile: profile must have >= 2 points (got {len(prof)}).")
@@ -181,12 +88,8 @@ def make_validate_partspec_node():
                 rs: List[float] = []
                 zs: List[float] = []
                 for i, p in enumerate(prof):
-                    if not isinstance(p, dict):
-                        _add_err(errs, f"base.profile[{i}]",
-                                 "revolve_profile: each profile point must be an object {r,z}.")
-                        continue
-                    r = float(p.get("r", 0.0))
-                    z = float(p.get("z", 0.0))
+                    r = float(p["r"])
+                    z = float(p["z"])
                     if r < 0:
                         _add_err(errs, f"base.profile[{i}].r",
                                  f"revolve_profile: r must be >= 0 (got {r}).")
@@ -248,30 +151,17 @@ def make_validate_partspec_node():
                              f"polygon_prism: height must be > 0 (got {h}).")
 
             elif btype == "extrude_2d":
-                prof = base.get("profile_2d", None)
+                prof = base.get("profile_2d") or []
                 h = float(base.get("height", 0))
-                if not isinstance(prof, list):
-                    _add_err(errs, "base.profile_2d",
-                             "extrude_2d: profile_2d must be a list of {x,y} points.")
-                    prof = []
                 if len(prof) < 3:
                     _add_err(errs, "base.profile_2d",
                              f"extrude_2d: profile_2d must have >= 3 points (got {len(prof)}).")
                 if h <= 0:
                     _add_err(errs, "base.height",
                              f"extrude_2d: height must be > 0 (got {h}).")
-                # Shoelace area check — rejects collinear/zero-area polylines.
-                pts = []
-                for p in prof if isinstance(prof, list) else []:
-                    if isinstance(p, dict):
-                        pts.append((float(p.get("x", 0.0)), float(p.get("y", 0.0))))
+                pts = [(float(p["x"]), float(p["y"])) for p in prof]
                 if len(pts) >= 3:
-                    area = 0.5 * abs(sum(
-                        pts[i][0] * pts[(i + 1) % len(pts)][1]
-                        - pts[(i + 1) % len(pts)][0] * pts[i][1]
-                        for i in range(len(pts))
-                    ))
-                    if area <= 1e-9:
+                    if polygon_area(pts) <= 1e-9:
                         _add_err(errs, "base.profile_2d",
                                  "extrude_2d: profile_2d has zero/degenerate area (collinear or self-cancelling points).")
 
@@ -289,89 +179,27 @@ def make_validate_partspec_node():
                              f"torus: minor_radius ({r}) must be < major_radius ({R}).")
 
         # Bounding box for placement/depth checks
-        bx, by, bz = _bbox_from_base(spec)
+        bx, by, bz = base_bbox(base)
         if bx <= 0 or by <= 0 or bz <= 0:
             _add_err(errs, "base", "Base bounding box invalid; cannot validate feature placement.", severity="warning")
 
-        rim_rmax = _rim_outer_radius_from_base(base)
+        # Best-effort outer radius for cut_annular_sector (box: half the larger side, as an upper bound).
+        rim_rmax = max(bx, by) / 2 if btype in ("revolve_profile", "cylinder", "box") else 0.0
 
         # ---- Feature validation ----
         features = spec.get("features", []) or []
         for i, f in enumerate(features):
-            if not isinstance(f, dict) or "type" not in f:
-                _add_err(errs, f"features[{i}]", "Feature missing 'type' or not an object.")
-                continue
-
             ftype = f["type"]
             path_base = f"features[{i}]"
             fid = f.get("id", "")
             prefix = path_base + (f"(id={fid})" if fid else "")
 
-            # Common fields
-            on_face = f.get("on_face", "+Z")
-            if on_face not in ("+Z", "-Z", "+X", "-X", "+Y", "-Y"):
-                _add_err(errs, f"{path_base}.on_face", f"{prefix}: invalid on_face '{on_face}'")
-
-            # Helper: get pattern points if present (in face plane coords)
-            pattern = f.get("pattern") or {"type": "single"}
-            ptype = pattern.get("type", "single")
-
-            def points_from_pattern() -> List[Tuple[float, float]]:
-                if ptype == "single":
-                    pos = pattern.get("position", f.get("position", {"x": 0, "y": 0})) or {"x": 0, "y": 0}
-                    return [(float(pos.get("x", 0)), float(pos.get("y", 0)))]
-
-                if ptype == "rectangular_4":
-                    eo = pattern.get("edge_offset", {}) or {}
-                    ox, oy = float(eo.get("x", 0)), float(eo.get("y", 0))
-                    if ox < 0 or oy < 0:
-                        _add_err(errs, f"{path_base}.pattern.edge_offset", f"{prefix}: edge_offset must be >=0")
-                        return []
-                    if bx > 0 and by > 0:
-                        if 2 * ox >= bx:
-                            _add_err(errs, f"{path_base}.pattern.edge_offset.x", f"{prefix}: edge_offset.x too large")
-                        if 2 * oy >= by:
-                            _add_err(errs, f"{path_base}.pattern.edge_offset.y", f"{prefix}: edge_offset.y too large")
-                        hx, hy = (bx / 2) - ox, (by / 2) - oy
-                        return [(-hx, -hy), (-hx, hy), (hx, -hy), (hx, hy)]
+            def points_from_pattern() -> List[tuple]:
+                try:
+                    return pattern_points(f.get("pattern") or {"type": "single"}, (bx, by, bz), 1.0)
+                except CADCompileError as e:
+                    _add_err(errs, f"{path_base}.pattern", f"{prefix}: {e}")
                     return []
-
-                if ptype == "linear":
-                    n = int(pattern.get("count", 0))
-                    spacing = float(pattern.get("spacing", 0))
-                    axis = (pattern.get("axis") or "x").lower()
-                    if n < 1:
-                        _add_err(errs, f"{path_base}.pattern.count", f"{prefix}: linear.count must be >= 1")
-                        return []
-                    if n > 1 and spacing <= 0:
-                        _add_err(errs, f"{path_base}.pattern.spacing", f"{prefix}: linear.spacing must be > 0")
-                        return []
-                    total = spacing * (n - 1)
-                    start = -total / 2
-                    pts = []
-                    for k in range(n):
-                        t = start + k * spacing
-                        pts.append((t, 0.0) if axis == "x" else (0.0, t))
-                    return pts
-
-                if ptype == "circular":
-                    n = int(pattern.get("count", 0))
-                    r = float(pattern.get("radius", 0))
-                    start = float(pattern.get("start_angle_deg", 0))
-                    if n < 1:
-                        _add_err(errs, f"{path_base}.pattern.count", f"{prefix}: circular.count must be >= 1")
-                        return []
-                    if r < 0:
-                        _add_err(errs, f"{path_base}.pattern.radius", f"{prefix}: circular.radius must be >= 0")
-                        return []
-                    pts = []
-                    for k in range(n):
-                        ang = math.radians(start + 360.0 * k / n)
-                        pts.append((r * math.cos(ang), r * math.sin(ang)))
-                    return pts
-
-                _add_err(errs, f"{path_base}.pattern.type", f"{prefix}: unsupported pattern.type '{ptype}'")
-                return []
 
             # Dimension checks by feature type.
             # `cut_annular_sector` is grouped with hole-likes for shared placement
@@ -438,6 +266,10 @@ def make_validate_partspec_node():
                                  f"{prefix}: depth ({depth}) exceeds part thickness/height ({bz}).")
 
                     # If we can estimate rim outer radius, ensure r_outer doesn't exceed it
+                    if f.get("on_face", "+Z") != "+Z":
+                        _add_err(errs, f"{path_base}.on_face",
+                                 f"{prefix}: cut_annular_sector only supports on_face='+Z'.")
+
                     if 0 < rim_rmax < r_out:
                         _add_err(errs, f"{path_base}.r_outer",
                                  f"{prefix}: r_outer ({r_out}) exceeds rim outer radius ({rim_rmax}).")
@@ -467,7 +299,7 @@ def make_validate_partspec_node():
                     _add_err(errs, f"{path_base}.depth", f"{prefix}: pocket depth must be < thickness/height ({bz})")
                 if cr < 0:
                     _add_err(errs, f"{path_base}.corner_radius", f"{prefix}: corner_radius must be >= 0")
-                if cr > 0 and 2 * cr > min(sx, sy):
+                if cr > 0 and 2 * cr >= min(sx, sy):
                     _add_err(errs, f"{path_base}.corner_radius", f"{prefix}: corner_radius too large for pocket")
 
                 # Pocket placement within face (box check)
@@ -494,8 +326,6 @@ def make_validate_partspec_node():
                 if bx > 0 and by > 0 and bz > 0 and dist > min(bx, by, bz) / 2:
                     _add_err(errs, f"{path_base}.distance", f"{prefix}: chamfer distance too large for part")
 
-            else:
-                _add_err(errs, f"{path_base}.type", f"{prefix}: unsupported feature type '{ftype}'")
 
         # Decide validity: treat "error" as blocking, "warning" as non-blocking
         blocking = [e for e in errs if e.get("severity") == "error"]

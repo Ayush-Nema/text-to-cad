@@ -11,7 +11,7 @@ from langgraph.graph import StateGraph, END
 
 def build_graph(
         llm: BaseChatModel,
-        out_dir: str = "out",
+        out_dir: str = "output",
         export_step: bool = True,
         export_stl: bool = True,
         max_repairs: int = 3,
@@ -38,8 +38,8 @@ def build_graph(
 
     # Routing after validate
     def route_after_validate(state: GraphState) -> str:
-        # If the model asked clarifying questions, stop (or route to a "clarify" node later)
-        if state.get("needs_clarification"):
+        # No spec (generation failed) or the model asked blocking questions: stop.
+        if not state.get("parts_spec") or state.get("needs_clarification"):
             return "end"
 
         # If valid, compile

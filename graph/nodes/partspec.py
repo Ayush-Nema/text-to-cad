@@ -18,11 +18,6 @@ BaseType = Literal[
     "extrude_2d",      # closed 2D polyline extruded along Z; profile_2d + height
     "torus",           # major_radius + minor_radius
 ]
-FeatureType = Literal[
-    "through_hole", "blind_hole", "fillet", "chamfer",
-    "pocket_rect", "counterbore", "countersink",
-    "cut_annular_sector"
-]
 
 
 # ---- Shared structs ----
@@ -88,25 +83,13 @@ class BaseSpec(BaseModel):
     major_radius: float = 0.0
     minor_radius: float = 0.0
 
-    @field_validator("profile", mode="before")
+    @field_validator("profile", "profile_2d", mode="before")
     @classmethod
-    def _coerce_profile_none_to_list(cls, v):
-        if v is None:
-            return []
-        return v
-
-    @field_validator("profile_2d", mode="before")
-    @classmethod
-    def _coerce_profile2d_none_to_list(cls, v):
-        if v is None:
-            return []
-        return v
+    def _coerce_none_to_list(cls, v):
+        return [] if v is None else v
 
 
 # ---- Patterns ----
-PatternType = Literal["single", "rectangular_4", "linear", "circular"]
-
-
 class PatternSingle(BaseModel):
     type: Literal["single"] = "single"
     position: Position2 = Field(default_factory=Position2)
@@ -138,7 +121,8 @@ PatternSpec = Union[PatternSingle, PatternRectangular4, PatternLinear, PatternCi
 class FeatureBase(BaseModel):
     # Optional but HIGHLY recommended for debugging + repair loops
     id: str = ""
-    type: FeatureType
+    # Narrowed to a Literal in each subclass; declared here to keep `type` second in the tool schema's field order.
+    type: str
     on_face: Face = "+Z"
     position: Position2 = Field(default_factory=Position2)
     distance_from_edges: DistanceFromEdges = Field(default_factory=DistanceFromEdges)

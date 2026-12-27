@@ -8,25 +8,11 @@ can never drift.
 """
 from __future__ import annotations
 
-from typing import Iterable, List, Type, get_args
+from typing import List, Type, get_args
 
 from pydantic import BaseModel
 
-from graph.nodes.partspec import (
-    BaseSpec,
-    FeatureSpec,
-    PartSpec,
-    PatternSpec,
-)
-
-
-def _required_field_names(model: Type[BaseModel]) -> List[str]:
-    """Field names with no default value (i.e. required by the model)."""
-    out: List[str] = []
-    for name, field in model.model_fields.items():
-        if field.is_required():
-            out.append(name)
-    return out
+from graph.nodes.partspec import BaseSpec, FeatureSpec, PatternSpec
 
 
 def _typed_field_summary(model: Type[BaseModel], skip_const_type: bool = True) -> str:

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-from dataclasses import is_dataclass, asdict
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -19,17 +18,14 @@ def _load_run_jsons() -> List[Dict[str, Any]]:
     return runs
 
 
-def write_latest_report(runs_in: Any = None) -> Path:
+def write_latest_report() -> Path:
     """Write a markdown comparison table.
 
     Pulls the most recent run per (model, seed) combo from `bench/runs/*.json`
-    so that re-runs of a single model don't lose comparison context with prior
-    runs of other models. If `runs_in` is provided (list of ModelRun
-    dataclasses or dicts), include those in the aggregation as well.
+    (the runner writes each run there first) so that re-runs of a single model
+    don't lose comparison context with prior runs of other models.
     """
     runs: List[Dict[str, Any]] = _load_run_jsons()
-    if runs_in:
-        runs.extend([asdict(r) if is_dataclass(r) else r for r in runs_in])
 
     # Keep only the most recent run per (model, seed)
     latest: Dict[tuple, Dict[str, Any]] = {}
