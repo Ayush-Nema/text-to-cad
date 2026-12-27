@@ -3,14 +3,10 @@
 .idea
 .venv
 __pycache__
-chroma_cadquery
 output
-scratch/jsons
-scratch/out
 
 # files
 .env
 *.stl
 *.step
-scratch/*.png
 bench/runs/

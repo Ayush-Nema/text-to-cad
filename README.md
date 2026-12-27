@@ -1,8 +1,6 @@
 Text to CAD design
 ====================
 
-<img src="index.png" alt="repo representation" width="500">
-
 # Setup virtual environment
 - Install `uv`: `curl -LsSf https://astral.sh/uv/install.sh | sh`
 
