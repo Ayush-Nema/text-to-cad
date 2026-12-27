@@ -1,11 +1,7 @@
 from __future__ import annotations
 
 import math
-from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, get_args
-
-import cadquery as cq
-from cadquery import exporters
 
 from graph.nodes.partspec import BaseType
 
@@ -13,7 +9,7 @@ SUPPORTED_BASES = get_args(BaseType)
 
 
 class CADCompileError(RuntimeError):
-    """Raised for deterministic CAD compiler failures with helpful context."""
+    """Raised for CAD compile/execution failures with helpful context."""
 
 
 def require(cond: bool, msg: str) -> None:
@@ -52,8 +48,8 @@ def face_selector(face: str) -> str:
     return mapping[face]
 
 
-def face_workplane(wp: cq.Workplane, on_face: str) -> cq.Workplane:
-    return wp.faces(face_selector(on_face)).workplane(centerOption="CenterOfMass")
+def face_workplane(on_face: str) -> str:
+    return f'faces("{face_selector(on_face)}").workplane(centerOption="CenterOfMass")'
 
 
 # -----------------------
@@ -166,83 +162,81 @@ def pattern_points(
     raise CADCompileError(f"Unsupported pattern type: {ptype}")
 
 
-# -----------------------
-# Base creation
-# -----------------------
 
-def _make_base(base: Dict[str, Any], scale: float) -> cq.Workplane:
+# -----------------------
+# Code emission: PartSpec -> standalone CadQuery design file
+# -----------------------
+# The compiler doesn't build geometry in-process: it emits a design file whose
+# build() returns the part, and graph/nodes/executor.py runs it in a subprocess.
+# Each emitted block starts with a "# [label]" comment so runtime errors can be
+# mapped back to the base/feature that raised them.
+
+def _f(v: float) -> str:
+    return repr(round(float(v), 6))
+
+
+def _pt(p: Tuple[float, float]) -> str:
+    return f"({_f(p[0])}, {_f(p[1])})"
+
+
+def _pts(pts: Sequence[Tuple[float, float]]) -> str:
+    return "[" + ", ".join(_pt(p) for p in pts) + "]"
+
+
+def _emit_base(base: Dict[str, Any], scale: float) -> List[str]:
     btype = base.get("type")
     require(btype in SUPPORTED_BASES, f"Unsupported base type: {btype}")
 
     if btype == "revolve_profile":
         prof = base.get("profile", [])
         require(isinstance(prof, list) and len(prof) >= 2, "revolve_profile: profile must have >=2 points")
-
         pts = []
         for i, p in enumerate(prof):
             r = float(p.get("r", 0.0)) * scale
             z = float(p.get("z", 0.0)) * scale
             require(r >= 0, f"revolve_profile: profile[{i}].r must be >= 0")
             pts.append((r, z))
-
-        # Must include r=0 at ends for a closed solid, or we force closure by adding it.
+        # Close the profile onto the axis (r=0) at both ends.
         if pts[0][0] != 0.0:
             pts = [(0.0, pts[0][1])] + pts
         if pts[-1][0] != 0.0:
             pts = pts + [(0.0, pts[-1][1])]
-
-        # CadQuery's revolve degenerates to a flat shape when the wire lies in a
-        # plane containing the revolve axis (the canonical "RZ in the XZ plane,
-        # revolve around Z" recipe yields volume=0). The reliable recipe is to
-        # build the wire in XY (treating profile (r, z) as (x, y)), revolve
-        # around the Y axis, then rotate the result so the part's long axis is
-        # global Z — matching the box/cylinder convention.
-        return (
-            cq.Workplane("XY")
-            .polyline(pts)
-            .close()
-            .revolve(360, (0, 0, 0), (0, 1, 0))
-            .rotate((0, 0, 0), (1, 0, 0), 90)
-        )
+        return [
+            "# (r, z) profile drawn in XY, revolved about Y, then rotated so the axis is Z",
+            "# (revolving a wire whose plane contains the axis degenerates in CadQuery).",
+            f'wp = cq.Workplane("XY").polyline({_pts(pts)}).close()',
+            "wp = wp.revolve(360, (0, 0, 0), (0, 1, 0)).rotate((0, 0, 0), (1, 0, 0), 90)",
+        ]
 
     if btype == "box":
         size = base.get("size", {})
-        x = float(size.get("x", 0.0)) * scale
-        y = float(size.get("y", 0.0)) * scale
-        z = float(size.get("z", 0.0)) * scale
+        x, y, z = (float(size.get(k, 0.0)) * scale for k in ("x", "y", "z"))
         require(x > 0 and y > 0 and z > 0, "Box size x,y,z must be > 0")
-        return cq.Workplane("XY").box(x, y, z, centered=True)
+        return [f'wp = cq.Workplane("XY").box({_f(x)}, {_f(y)}, {_f(z)}, centered=True)']
 
     if btype == "cylinder":
-        # centered on origin so total Z extent = h
         r = float(base.get("radius", 0.0)) * scale
         h = float(base.get("height", 0.0)) * scale
         require(r > 0 and h > 0, "Cylinder radius and height must be > 0")
-        return cq.Workplane("XY").circle(r).extrude(h / 2.0, both=True)
+        return [f'wp = cq.Workplane("XY").circle({_f(r)}).extrude({_f(h / 2)}, both=True)']
 
     if btype == "cone":
-        # Frustum (or full cone if top_radius==0). Centered on origin in Z.
         r_bot = float(base.get("radius", 0.0)) * scale
         r_top = float(base.get("top_radius", 0.0)) * scale
         h = float(base.get("height", 0.0)) * scale
         require(r_bot > 0, "Cone bottom radius (radius) must be > 0")
         require(h > 0, "Cone height must be > 0")
         require(r_top >= 0, "Cone top_radius must be >= 0")
-        # Lift bottom face by h/2 below origin and stack the top h/2 above so the
-        # part is centered on Z — matches the box/cylinder convention.
-        return (
-            cq.Workplane("XY")
-            .workplane(offset=-h / 2.0)
-            .circle(r_bot)
-            .workplane(offset=h)
-            .circle(r_top if r_top > 0 else 1e-3)
-            .loft(combine=True)
-        )
+        return [
+            "# Frustum lofted between two circles, centered on Z (a full cone uses a 1e-3 tip).",
+            f'wp = cq.Workplane("XY").workplane(offset={_f(-h / 2)}).circle({_f(r_bot)})',
+            f"wp = wp.workplane(offset={_f(h)}).circle({_f(r_top if r_top > 0 else 1e-3)}).loft(combine=True)",
+        ]
 
     if btype == "sphere":
         r = float(base.get("radius", 0.0)) * scale
         require(r > 0, "Sphere radius must be > 0")
-        return cq.Workplane("XY").sphere(r)
+        return [f'wp = cq.Workplane("XY").sphere({_f(r)})']
 
     if btype == "polygon_prism":
         n = int(base.get("n_sides", 0))
@@ -251,106 +245,82 @@ def _make_base(base: Dict[str, Any], scale: float) -> cq.Workplane:
         require(n >= 3, f"polygon_prism: n_sides must be >= 3 (got {n})")
         require(r > 0, "polygon_prism: radius must be > 0")
         require(h > 0, "polygon_prism: height must be > 0")
-        # cq.polygon takes circumscribed-circle diameter
-        return cq.Workplane("XY").polygon(n, 2 * r).extrude(h / 2.0, both=True)
+        # cq polygon() takes the circumscribed-circle diameter
+        return [f'wp = cq.Workplane("XY").polygon({n}, {_f(2 * r)}).extrude({_f(h / 2)}, both=True)']
 
     if btype == "extrude_2d":
         prof = base.get("profile_2d", []) or []
         h = float(base.get("height", 0.0)) * scale
-        require(isinstance(prof, list) and len(prof) >= 3,
-                "extrude_2d: profile_2d must have >= 3 points")
+        require(isinstance(prof, list) and len(prof) >= 3, "extrude_2d: profile_2d must have >= 3 points")
         require(h > 0, "extrude_2d: height must be > 0")
         pts = [(float(p.get("x", 0.0)) * scale, float(p.get("y", 0.0)) * scale) for p in prof]
         require(polygon_area(pts) > 0, "extrude_2d: profile_2d has zero/degenerate area")
-        return cq.Workplane("XY").polyline(pts).close().extrude(h / 2.0, both=True)
+        return [f'wp = cq.Workplane("XY").polyline({_pts(pts)}).close().extrude({_f(h / 2)}, both=True)']
 
-    if btype == "torus":
-        R = float(base.get("major_radius", 0.0)) * scale
-        r = float(base.get("minor_radius", 0.0)) * scale
-        require(R > 0 and r > 0, "torus: major_radius and minor_radius must be > 0")
-        require(r < R, f"torus: minor_radius ({r}) must be < major_radius ({R})")
-        # Use OCCT's primitive directly — manual revolve recipes degenerate
-        # when the wire plane contains the revolve axis.
-        return cq.Workplane("XY").add(cq.Solid.makeTorus(R, r))
+    # torus
+    R = float(base.get("major_radius", 0.0)) * scale
+    r = float(base.get("minor_radius", 0.0)) * scale
+    require(R > 0 and r > 0, "torus: major_radius and minor_radius must be > 0")
+    require(r < R, f"torus: minor_radius ({r}) must be < major_radius ({R})")
+    # OCCT primitive: manual revolve recipes degenerate when the wire plane contains the axis.
+    return [f'wp = cq.Workplane("XY").add(cq.Solid.makeTorus({_f(R)}, {_f(r)}))']
 
 
-# -----------------------
-# Feature application
-# -----------------------
-
-def _optional_depth(feat: Dict[str, Any], scale: float) -> Optional[float]:
+def _optional_depth(feat: Dict[str, Any], scale: float) -> str:
     """depth=0 means through-all (CadQuery's None)."""
     depth = float(feat.get("depth") or 0.0) * scale
     require(depth >= 0, f"{feat['type']}: depth must be >= 0")
-    return depth or None
+    return _f(depth) if depth else "None"
 
 
-def _apply_hole_like(
-        wp: cq.Workplane,
-        feat: Dict[str, Any],
-        bbox: Tuple[float, float, float],
-        scale: float,
-) -> cq.Workplane:
+def _emit_hole_like(feat: Dict[str, Any], bbox: Tuple[float, float, float], scale: float) -> List[str]:
     ftype = feat["type"]
-    on_face = feat.get("on_face", "+Z")
-    diameter = float(feat.get("diameter", 0.0)) * scale
-    require(diameter > 0, f"{ftype}: diameter must be > 0")
-
+    d = float(feat.get("diameter", 0.0)) * scale
+    require(d > 0, f"{ftype}: diameter must be > 0")
     pts = pattern_points(feat.get("pattern", {"type": "single"}), bbox, scale)
-    w = face_workplane(wp, on_face).pushPoints(pts)
+    w = f'wp.{face_workplane(feat.get("on_face", "+Z"))}.pushPoints({_pts(pts)})'
 
     if ftype == "through_hole":
-        return w.hole(diameter)
+        return [f"wp = {w}.hole({_f(d)})"]
 
     if ftype == "blind_hole":
         depth = float(feat.get("depth", 0.0)) * scale
         require(depth > 0, "blind_hole: depth must be > 0")
-        return w.hole(diameter, depth)
+        return [f"wp = {w}.hole({_f(d)}, {_f(depth)})"]
 
     if ftype == "counterbore":
         cbore_d = float(feat.get("cbore_diameter", 0.0)) * scale
         cbore_depth = float(feat.get("cbore_depth", 0.0)) * scale
-        require(cbore_d > diameter, "counterbore: cbore_diameter must be > diameter")
+        require(cbore_d > d, "counterbore: cbore_diameter must be > diameter")
         require(cbore_depth > 0, "counterbore: cbore_depth must be > 0")
-        return w.cboreHole(diameter, cbore_d, cbore_depth, _optional_depth(feat, scale))
+        return [f"wp = {w}.cboreHole({_f(d)}, {_f(cbore_d)}, {_f(cbore_depth)}, {_optional_depth(feat, scale)})"]
 
-    if ftype == "countersink":
-        csk_d = float(feat.get("csk_diameter", 0.0)) * scale
-        csk_angle = float(feat.get("csk_angle_deg", 82.0))
-        require(csk_d > diameter, "countersink: csk_diameter must be > diameter")
-        require(0 < csk_angle < 180, "countersink: csk_angle_deg must be between 0 and 180")
-        return w.cskHole(diameter, csk_d, csk_angle, _optional_depth(feat, scale))
-
-    raise CADCompileError(f"Unsupported hole-like feature type: {ftype}")
+    # countersink
+    csk_d = float(feat.get("csk_diameter", 0.0)) * scale
+    csk_angle = float(feat.get("csk_angle_deg", 82.0))
+    require(csk_d > d, "countersink: csk_diameter must be > diameter")
+    require(0 < csk_angle < 180, "countersink: csk_angle_deg must be between 0 and 180")
+    return [f"wp = {w}.cskHole({_f(d)}, {_f(csk_d)}, {_f(csk_angle)}, {_optional_depth(feat, scale)})"]
 
 
-EDGE_SELECTORS = {"all": None, "vertical": "|Z", "top": ">Z", "bottom": "<Z"}
+EDGE_SELECTORS = {"all": "", "vertical": '"|Z"', "top": '">Z"', "bottom": '"<Z"'}
 
 
-def _apply_edge_op(wp: cq.Workplane, feat: Dict[str, Any], scale: float) -> cq.Workplane:
+def _emit_edge_op(feat: Dict[str, Any], scale: float) -> List[str]:
     """fillet (radius) and chamfer (distance) share edge selection."""
     ftype = feat["type"]
     size = float(feat.get("radius" if ftype == "fillet" else "distance", 0.0)) * scale
     require(size > 0, f"{ftype}: size must be > 0")
     edges = (feat.get("edges") or "vertical").lower()
     require(edges in EDGE_SELECTORS, f"{ftype}: unsupported edges selector '{edges}'")
-    selected = wp.edges(EDGE_SELECTORS[edges])
-    return selected.fillet(size) if ftype == "fillet" else selected.chamfer(size)
+    return [f"wp = wp.edges({EDGE_SELECTORS[edges]}).{ftype}({_f(size)})"]
 
 
-def _apply_pocket_rect(
-        wp: cq.Workplane,
-        feat: Dict[str, Any],
-        scale: float,
-) -> cq.Workplane:
-    on_face = feat.get("on_face", "+Z")
+def _emit_pocket_rect(feat: Dict[str, Any], scale: float) -> List[str]:
     pos = feat.get("position", {"x": 0.0, "y": 0.0})
-    px = float(pos.get("x", 0.0)) * scale
-    py = float(pos.get("y", 0.0)) * scale
-
+    px, py = float(pos.get("x", 0.0)) * scale, float(pos.get("y", 0.0)) * scale
     size = feat.get("size", {"x": 0.0, "y": 0.0})
-    sx = float(size.get("x", 0.0)) * scale
-    sy = float(size.get("y", 0.0)) * scale
+    sx, sy = float(size.get("x", 0.0)) * scale, float(size.get("y", 0.0)) * scale
     depth = float(feat.get("depth", 0.0)) * scale
     require(sx > 0 and sy > 0 and depth > 0, "pocket_rect: size.x, size.y, depth must be > 0")
 
@@ -360,143 +330,100 @@ def _apply_pocket_rect(
     require(2 * corner_r < min(sx, sy), "pocket_rect: corner_radius must be < half the smaller pocket side")
 
     # Round the 2D outline (not 3D edges) so only the pocket's own corners change.
-    sketch = cq.Sketch().rect(sx, sy)
+    sketch = f"cq.Sketch().rect({_f(sx)}, {_f(sy)})"
     if corner_r > 0:
-        sketch = sketch.vertices().fillet(corner_r)
+        sketch += f".vertices().fillet({_f(corner_r)})"
     # Negative depth cuts into the material (positive goes along the face normal, out of the part).
-    return face_workplane(wp, on_face).center(px, py).placeSketch(sketch).cutBlind(-depth)
+    return [f'wp = wp.{face_workplane(feat.get("on_face", "+Z"))}.center({_f(px)}, {_f(py)})'
+            f".placeSketch({sketch}).cutBlind({_f(-depth)})"]
 
 
-def compile_partspec(partspec: Dict[str, Any]) -> cq.Workplane:
-    units = partspec.get("units", "mm")
-    scale = mm_scale(units)
-
-    base = partspec.get("base") or {}
-    wp = _make_base(base, scale)
-    bbox = base_bbox(base, scale)
-
-    for feat in partspec.get("features", []):
-        if not isinstance(feat, dict) or "type" not in feat:
-            raise CADCompileError(f"Feature missing 'type': {feat}")
-
-        ftype = feat["type"]
-
-        try:
-            if ftype in ("through_hole", "blind_hole", "counterbore", "countersink"):
-                wp = _apply_hole_like(wp, feat, bbox, scale)
-            elif ftype == "pocket_rect":
-                wp = _apply_pocket_rect(wp, feat, scale)
-            elif ftype in ("fillet", "chamfer"):
-                wp = _apply_edge_op(wp, feat, scale)
-            elif ftype == "cut_annular_sector":
-                wp = _apply_cut_annular_sector(wp, feat, scale)
-            else:
-                raise CADCompileError(f"Unsupported feature type: {ftype}")
-        except Exception as e:
-            fid = feat.get("id", "")
-            prefix = f"[feature type={ftype}" + (f" id={fid}]" if fid else "]")
-            raise CADCompileError(f"{prefix} {e}") from e
-
-    return wp
-
-
-def compile_and_export(
-        parts_spec: Dict[str, Any],
-        out_dir: str,
-        export_step: bool = True,
-        export_stl: bool = True,
-        step_name: Optional[str] = None,
-        stl_name: Optional[str] = None,
-) -> Dict[str, Optional[str]]:
-    """
-    Deterministic compiler entrypoint.
-
-    Returns:
-      {"step_path": ".../name.step" or None, "stl_path": ".../name.stl" or None}
-    """
-    part_name = parts_spec.get("part_name", "part")
-    out = Path(out_dir)
-    out.mkdir(parents=True, exist_ok=True)
-
-    wp = compile_partspec(parts_spec)
-    solid = wp.val()
-
-    step_path: Optional[str] = None
-    stl_path: Optional[str] = None
-
-    if export_step:
-        fname = step_name or f"{part_name}.step"
-        step_file = out / fname
-        exporters.export(solid, str(step_file))
-        step_path = str(step_file)
-
-    if export_stl:
-        fname = stl_name or f"{part_name}.stl"
-        stl_file = out / fname
-        exporters.export(solid, str(stl_file))
-        stl_path = str(stl_file)
-
-    return {"step_path": step_path, "stl_path": stl_path}
-
-
-def _apply_cut_annular_sector(wp: cq.Workplane, feat: Dict[str, Any], scale: float) -> cq.Workplane:
+def _emit_cut_annular_sector(feat: Dict[str, Any], scale: float) -> List[str]:
     r_in = float(feat.get("r_inner", 0.0)) * scale
     r_out = float(feat.get("r_outer", 0.0)) * scale
     ang = float(feat.get("angle_deg", 0.0))
     rot = float(feat.get("rotate_deg", 0.0))
-
     require(r_in >= 0 and r_out > 0 and r_out > r_in, "cut_annular_sector: require 0 <= r_inner < r_outer")
     require(0 < ang < 360, "cut_annular_sector: angle_deg must be between 0 and 360")
     require(feat.get("on_face", "+Z") == "+Z", "cut_annular_sector: only on_face='+Z' is supported")
-
     depth = float(feat.get("depth", 0.0)) * scale
-    through = (depth == 0.0)
+    cut = "cutThruAll()" if depth == 0.0 else f"cutBlind({_f(-depth)})"
 
     # pattern.circular(count=N) rotates each sector around Z.
     pattern = feat.get("pattern", {"type": "single"})
     ptype = pattern.get("type", "single")
-
     if ptype == "single":
         angles = [rot]
     elif ptype == "circular":
         n = int(pattern.get("count", 0))
-        start = float(pattern.get("start_angle_deg", 0.0))
         require(n >= 1, "cut_annular_sector: circular.count must be >=1")
+        start = float(pattern.get("start_angle_deg", 0.0))
         angles = [rot + start + 360.0 * i / n for i in range(n)]
     else:
         raise CADCompileError(f"cut_annular_sector: only supports pattern.type 'single' or 'circular' (got {ptype})")
 
-    # Build a "sector sketch" on +Z face (XY plane), then cut.
-    # Sector is a closed wire bounded by two arcs and two radial edges.
-    # Drawing the sector on the *active* workplane (rather than constructing
-    # a separate Wire and `add(...)`-ing it) keeps the wire registered as
-    # pending, which is what `cutThruAll` / `cutBlind` need.
-
     def pol(r: float, deg: float) -> Tuple[float, float]:
-        rad = math.radians(deg)
-        return (r * math.cos(rad), r * math.sin(rad))
+        return r * math.cos(math.radians(deg)), r * math.sin(math.radians(deg))
 
+    # Each sector: outer arc, radial edge, inner arc back, closed; cut from the top face.
+    out = []
     for a0 in angles:
-        a1 = a0 + ang
-        p0 = pol(r_out, a0)
-        p1 = pol(r_out, a1)
-        p2 = pol(r_in, a1)
-        p3 = pol(r_in, a0)
-        p_mid_outer = pol(r_out, (a0 + a1) / 2.0)
-        p_mid_inner = pol(r_in, (a0 + a1) / 2.0)
-
-        sector_wp = (
-            wp.faces(">Z").workplane(centerOption="CenterOfMass")
-            .moveTo(*p0)
-            .threePointArc(p_mid_outer, p1)
-            .lineTo(*p2)
-            .threePointArc(p_mid_inner, p3)
-            .close()
+        a1, am = a0 + ang, a0 + ang / 2.0
+        out.append(
+            f'wp = wp.{face_workplane("+Z")}.moveTo{_pt(pol(r_out, a0))}'
+            f".threePointArc({_pt(pol(r_out, am))}, {_pt(pol(r_out, a1))}).lineTo{_pt(pol(r_in, a1))}"
+            f".threePointArc({_pt(pol(r_in, am))}, {_pt(pol(r_in, a0))}).close().{cut}"
         )
+    return out
 
-        if through:
-            wp = sector_wp.cutThruAll()
+
+def emit_design(partspec: Dict[str, Any]) -> str:
+    """Render a PartSpec as a standalone CadQuery script with a build() function.
+    Raises CADCompileError for specs that can't be compiled."""
+    scale = mm_scale(partspec.get("units", "mm"))
+    base = partspec.get("base") or {}
+    bbox = base_bbox(base, scale)
+
+    body = [f"# [base type={base.get('type')}]"] + _emit_base(base, scale)
+    for i, feat in enumerate(partspec.get("features", [])):
+        ftype = feat.get("type")
+        fid = feat.get("id", "")
+        body.append(f"# [feature {i} type={ftype}" + (f" id={fid}]" if fid else "]"))
+        if ftype in ("through_hole", "blind_hole", "counterbore", "countersink"):
+            body += _emit_hole_like(feat, bbox, scale)
+        elif ftype == "pocket_rect":
+            body += _emit_pocket_rect(feat, scale)
+        elif ftype in ("fillet", "chamfer"):
+            body += _emit_edge_op(feat, scale)
+        elif ftype == "cut_annular_sector":
+            body += _emit_cut_annular_sector(feat, scale)
         else:
-            wp = sector_wp.cutBlind(-depth)
+            raise CADCompileError(f"Unsupported feature type: {ftype}")
+    return render_design(partspec.get("part_name", "part"), "\n".join("    " + ln for ln in body) + "\n    return wp")
 
-    return wp
+
+DESIGN_MAIN = '''
+
+if __name__ == "__main__":
+    import sys
+    from pathlib import Path
+
+    out = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent
+    part = build()
+    for ext in ("step", "stl"):
+        cq.exporters.export(part, str(out / f"{part_name}.{{ext}}"))
+'''
+
+
+def render_design(part_name: str, build_body: str) -> str:
+    """Standard design file around an indented build() body."""
+    return with_main_block(
+        f'"""{part_name}: generated by text-to-cad. All dimensions in mm."""\n'
+        f"import cadquery as cq\n\n\ndef build() -> cq.Workplane:\n{build_body}\n",
+        part_name,
+    )
+
+
+def with_main_block(source: str, part_name: str) -> str:
+    """Append the `python <part>.py [out_dir]` re-export entry point (STEP + STL)."""
+    return source.rstrip() + "\n" + DESIGN_MAIN.format(part_name=part_name)

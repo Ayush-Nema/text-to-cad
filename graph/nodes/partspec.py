@@ -203,6 +203,16 @@ FeatureSpec = Union[
 ]
 
 
+class Checks(BaseModel):
+    """What the finished part must measure, taken from the user's request. The
+    executor verifies the built solid against these (deterministic oracle)."""
+    # Overall extents in spec units, any axis order. Required for general_geometry.
+    expected_bbox: Optional[Size3] = None
+    # Expected solid volume in spec units^3, when the request pins it down.
+    volume_min: Optional[float] = None
+    volume_max: Optional[float] = None
+
+
 # ---- PartSpec ----
 class PartSpec(BaseModel):
     """
@@ -225,3 +235,16 @@ class PartSpec(BaseModel):
     defaults_applied: List[DefaultApplied] = Field(default_factory=list)
     assumptions: List[str] = Field(default_factory=list)
     clarifications_needed: List[ClarificationNeeded] = Field(default_factory=list)
+
+    # General path: a single solid the base/feature set can't express but plain
+    # CadQuery can (unions, shells, ribs, slots, multi-sketch...). base stays
+    # null; design_notes describes the geometry for the code generator.
+    general_geometry: bool = False
+    design_notes: str = ""
+    checks: Checks = Field(default_factory=Checks)
+
+
+class DesignCode(BaseModel):
+    """Structured output of the general-path code generator."""
+    code: str = Field(description="Complete Python module: imports (cadquery/math only) and a top-level "
+                                  "build() -> cq.Workplane returning one solid. No __main__ block.")

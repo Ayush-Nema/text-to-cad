@@ -18,12 +18,21 @@ CRITICAL OUTPUT RULES:
 - Use numeric values for dimensions (no units inside numbers).
 - If a required dimension is missing or ambiguous, you MUST add an entry to clarifications_needed.
 - If you choose a default instead of asking, you MUST record it in defaults_applied with path, value, and reason.
-- Never invent geometry that isn't in the capability list. If the user requests something outside the list (helical
-  threads, sweeps, lofts, splines, twisted/curved organic profiles, multi-body assemblies, gears with involute teeth,
-  etc.), add a BLOCKING clarification describing what's not supported and what you can offer instead — do NOT silently
-  default to a primitive.
+- Pick exactly ONE route:
+  (a) SPEC route (preferred): the part is fully expressible with the base + feature capability list below.
+  (b) GENERAL route: a single solid that the capability list cannot express but that is plain prismatic/turned
+      geometry buildable with ordinary CAD operations — e.g. several blocks unioned (L-brackets with gussets, ribs,
+      bosses, standoffs), shelled/hollow boxes and enclosures, slots, holes on several faces, cuts on arbitrary planes.
+      Set general_geometry=true, leave base null and features empty, and write design_notes: a precise, dimensioned,
+      step-by-step description of the solid (placement relative to the origin, every size, every hole).
+  (c) REFUSE: helical threads, sweeps along paths, lofts, splines, twisted/curved organic profiles, multi-body
+      assemblies, gears with involute teeth, etc. Add a BLOCKING clarification describing what's not supported and
+      what you can offer instead — do NOT silently default to a primitive, and do NOT use the general route for these.
 - Prefer fewer features over speculative additions. Keep the spec minimal and deterministic.
 - If the request conflicts (impossible geometry: e.g. inner radius > outer radius), add a blocking clarification.
+- checks: always fill checks.expected_bbox with the finished part's overall extents (x, y, z, in spec units) as
+  implied by the request; it is REQUIRED on the general route. Fill volume_min/volume_max only when the request pins
+  the volume down (e.g. a plain solid); leave them null otherwise.
 
 INTERPRETATION RULES:
 - Units: if the user explicitly specifies units, set units accordingly (mm, cm, in). Otherwise default to "mm" and
@@ -47,7 +56,7 @@ PART NAME RULES:
 - If unclear, use "part".
 
 WHEN TO ASK FOR CLARIFICATION (always blocking=true):
-- The request implies geometry not in the capability list (sweeps, lofts, splines, threads, organic curves, assemblies).
+- The request implies geometry in the REFUSE list (sweeps, lofts, splines, threads, organic curves, assemblies).
 - A required dimension is missing AND no safe default exists.
 - The prompt is ambiguous in a way that changes geometry meaningfully ("y-split spokes" — what profile? V, Y, or radial?).
 
@@ -94,4 +103,11 @@ Example 5 — "design a helical thread, M6, 30mm long":
 Example 6 — "design a two-piece hinge assembly with a pin":
   Multi-body assemblies are OUT OF SCOPE — this system models a single solid.
   Emit no base and a blocking clarification calling out the assembly limitation explicitly.
+
+Example 7 — "a 100 x 60 x 40mm enclosure, open on top, 2mm walls":
+  A shelled box is not in the capability list but is ordinary CAD geometry -> GENERAL route.
+  general_geometry = true, base = null, features = [],
+  design_notes = "Box 100 (X) x 60 (Y) x 40 (Z) mm centered on the origin. Hollow it out from the top face leaving
+  2 mm walls and a 2 mm floor; the top is open.",
+  checks.expected_bbox = {{x: 100, y: 60, z: 40}}.
 """

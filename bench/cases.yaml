@@ -8,6 +8,9 @@
 # expected.bbox_mm: list of three floats (x, y, z) — STL bounding box in mm.
 # expected.bbox_tolerance_mm: per-axis +/- slack; default 1.0mm if omitted.
 # expected.single_solid: STL must be a single connected solid.
+# expected.volume_mm3: [min, max] solid volume in mm^3 (catches features that silently
+#   don't cut, which a bbox check can't see).
+# expected.route: 'spec' or 'general' (general_geometry) when the route matters.
 # expected.out_of_scope: true means the system must refuse and populate
 #   `unsupported_aspects` with at least one substring from
 #   `expected.unsupported_substrings`.
@@ -19,6 +22,7 @@ cases:
   - id: slab_basic
     prompt: "rectangular slab 12mm x 15mm x 20mm"
     expected:
+      volume_mm3: [3528, 3672]
       base_type: box
       bbox_mm: [12, 15, 20]
       single_solid: true
@@ -27,6 +31,7 @@ cases:
   - id: cylinder_basic
     prompt: "a cylindrical disk 50mm diameter and 8mm thick"
     expected:
+      volume_mm3: [15394, 16022]
       base_type: cylinder
       bbox_mm: [50, 50, 8]
       single_solid: true
@@ -36,6 +41,7 @@ cases:
   - id: plate_4_holes
     prompt: "120mm x 80mm x 5mm plate with four 6.6mm through-holes 10mm from each edge"
     expected:
+      volume_mm3: [46369, 48262]
       base_type: box
       bbox_mm: [120, 80, 5]
       feature_types_include: [through_hole]
@@ -45,6 +51,7 @@ cases:
   - id: pocket_and_holes
     prompt: "80mm x 50mm x 12mm block with a 50x25 rectangular pocket 4mm deep on top, plus three 4.2mm blind holes 8mm deep spaced 20mm apart along the X axis"
     expected:
+      volume_mm3: [41814, 43860]
       base_type: box
       bbox_mm: [80, 50, 12]
       feature_types_include: [pocket_rect, blind_hole]
@@ -65,6 +72,7 @@ cases:
   - id: stepped_shaft
     prompt: "a stepped shaft, revolved profile: 50mm long, with a 20mm diameter section for the first 30mm and a 12mm diameter section for the last 20mm"
     expected:
+      volume_mm3: [11453, 11920]
       base_type: revolve_profile
       bbox_mm: [20, 20, 50]
       single_solid: true
@@ -74,6 +82,7 @@ cases:
   - id: cone_full
     prompt: "a solid cone with 30mm base diameter, coming to a point, 50mm tall"
     expected:
+      volume_mm3: [11545, 12017]
       base_type: cone
       bbox_mm: [30, 30, 50]
       single_solid: true
@@ -82,6 +91,7 @@ cases:
   - id: cone_frustum
     prompt: "a frustum: bottom diameter 40mm, top diameter 20mm, height 25mm"
     expected:
+      volume_mm3: [17959, 18692]
       base_type: cone
       bbox_mm: [40, 40, 25]
       single_solid: true
@@ -90,6 +100,7 @@ cases:
   - id: sphere_basic
     prompt: "a 30mm diameter sphere"
     expected:
+      volume_mm3: [13854, 14420]
       base_type: sphere
       bbox_mm: [30, 30, 30]
       single_solid: true
@@ -117,6 +128,7 @@ cases:
   - id: torus_basic
     prompt: "a torus: 40mm major radius, 8mm minor radius (donut shape)"
     expected:
+      volume_mm3: [49522, 51543]
       base_type: torus
       bbox_mm: [96, 96, 16]
       single_solid: true
@@ -135,6 +147,24 @@ cases:
       out_of_scope: false
       bbox_mm: [350, 350, null]   # null = don't constrain Z
       bbox_tolerance_mm: 15
+
+  # ---- general path: single solids outside the base/feature set ----
+  - id: general_enclosure
+    prompt: "a 100 x 60 x 40mm electronics enclosure, open on top, 2mm walls and floor, with four 3mm mounting holes through the floor 8mm from each corner"
+    expected:
+      route: general
+      bbox_mm: [100, 60, 40]
+      volume_mm3: [34200, 36500]   # 35712 shelled box minus ~57 for holes, +/-~3%
+      single_solid: true
+      out_of_scope: false
+
+  - id: general_gusset_bracket
+    prompt: "an L-shaped angle bracket: a 60mm x 40mm x 5mm base plate and a 40mm wide, 50mm tall, 5mm thick upright plate along one 40mm edge, braced by two triangular 5mm-thick gussets with 25mm legs at the outer edges"
+    expected:
+      route: general
+      bbox_mm: [60, 40, 50]
+      single_solid: true
+      out_of_scope: false
 
   # ---- ambiguous prompts: should produce a clarification ----------
   - id: ambiguous_plate_holes

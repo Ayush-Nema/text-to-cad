@@ -1,0 +1,124 @@
+"""Write a design file, run it in a subprocess, and return export paths + OCCT measurements.
+
+Design files may be LLM-written, so they never run in this process. Safety here is
+best-effort only (import allowlist, banned builtins, isolated interpreter, timeout,
+cwd = output dir); it is not a sandbox. shortcut: no OS-level isolation, add a
+container/seccomp sandbox before exposing this to untrusted users.
+"""
+from __future__ import annotations
+
+import ast
+import json
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Dict, List
+
+from graph.nodes.compiler import CADCompileError, base_bbox, mm_scale
+
+RUNNER = Path(__file__).with_name("run_design.py")
+ALLOWED_IMPORTS = {"cadquery", "math"}
+BANNED_NAMES = {"__import__", "eval", "exec", "compile", "open", "globals", "locals", "vars",
+                "getattr", "setattr", "delattr", "breakpoint", "input"}
+TIMEOUT_S = 120
+
+
+def _is_main_guard(node: ast.AST) -> bool:
+    return (isinstance(node, ast.If) and isinstance(node.test, ast.Compare)
+            and isinstance(node.test.left, ast.Name) and node.test.left.id == "__name__")
+
+
+def check_source(source: str) -> List[str]:
+    """Static checks on a design file; returns problems (empty = OK to run).
+    The `if __name__ == "__main__":` export block is exempt: the runner never executes it."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as e:
+        return [f"SyntaxError: {e.msg} (line {e.lineno})"]
+    problems = []
+    nodes = [n for top in tree.body if not _is_main_guard(top) for n in ast.walk(top)]
+    for n in nodes:
+        mods = []
+        if isinstance(n, ast.Import):
+            mods = [a.name for a in n.names]
+        elif isinstance(n, ast.ImportFrom):
+            mods = [n.module or ""]
+        for m in mods:
+            if m.split(".")[0] not in ALLOWED_IMPORTS:
+                problems.append(f"import of '{m}' is not allowed (only {sorted(ALLOWED_IMPORTS)})")
+        if isinstance(n, ast.Name) and n.id in BANNED_NAMES:
+            problems.append(f"use of '{n.id}' is not allowed")
+        if isinstance(n, ast.Attribute) and n.attr.startswith("__"):
+            problems.append(f"dunder attribute access '{n.attr}' is not allowed")
+    if not any(isinstance(n, ast.FunctionDef) and n.name == "build" for n in tree.body):
+        problems.append("design file must define a top-level build() function")
+    return problems
+
+
+def run_design(source: str, out_dir: str, part_name: str) -> Dict[str, Any]:
+    """Write <out_dir>/<part_name>.py, execute it, export STEP + STL next to it.
+    Returns the runner's metrics plus design_path; raises CADCompileError on any failure."""
+    out = Path(out_dir).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    design = out / f"{part_name}.py"
+    design.write_text(source)
+
+    problems = check_source(source)
+    if problems:
+        raise CADCompileError("; ".join(problems))
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-I", str(RUNNER), str(design), str(out), part_name],
+            cwd=out, capture_output=True, text=True, timeout=TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired:
+        raise CADCompileError(f"design build timed out after {TIMEOUT_S}s")
+    try:
+        result = json.loads(proc.stdout.strip().splitlines()[-1])
+    except (IndexError, json.JSONDecodeError):
+        raise CADCompileError(f"design runner crashed: {proc.stderr.strip()[-500:]}")
+    if not result["ok"]:
+        raise CADCompileError(result["error"])
+    return {**result, "design_path": str(design)}
+
+
+BBOX_TOL_MM = 1.0
+BBOX_TOL_REL = 0.01
+
+
+def verify_metrics(metrics: Dict[str, Any], spec: Dict[str, Any]) -> List[str]:
+    """Check the built solid against what the spec promised. Empty list = pass."""
+    scale = mm_scale(spec.get("units", "mm"))
+    problems = []
+    if not metrics["is_valid"]:
+        problems.append("built shape fails the OCCT validity check")
+    if metrics["n_solids"] != 1:
+        problems.append(f"built shape has {metrics['n_solids']} solids; expected exactly one connected solid")
+    if metrics["volume_mm3"] <= 0:
+        problems.append("built shape has no volume")
+
+    observed = metrics["bbox_mm"]
+    tol = lambda e: max(BBOX_TOL_MM, BBOX_TOL_REL * e)  # noqa: E731
+    checks = spec.get("checks") or {}
+    expected = checks.get("expected_bbox")
+    if expected:
+        # Requested extents, any axis order (the model may orient the part differently).
+        exp = sorted((float(expected[k]) * scale for k in ("x", "y", "z")), reverse=True)
+        obs = sorted(observed, reverse=True)
+        if any(abs(o - e) > tol(e) for o, e in zip(obs, exp) if e > 0):
+            problems.append(f"bounding box {[round(v, 2) for v in observed]} mm does not match the requested "
+                            f"{[round(v, 2) for v in exp]} mm (any axis order)")
+    elif spec.get("base"):
+        # Spec path: features only remove material, so the base's bbox is an upper bound per axis.
+        upper = base_bbox(spec["base"], scale)
+        if any(o > u + tol(u) for o, u in zip(observed, upper)):
+            problems.append(f"bounding box {[round(v, 2) for v in observed]} mm exceeds the base's "
+                            f"{[round(v, 2) for v in upper]} mm")
+
+    vol = metrics["volume_mm3"]
+    vmin, vmax = checks.get("volume_min"), checks.get("volume_max")
+    if vmin is not None and vol < vmin * scale ** 3:
+        problems.append(f"volume {vol:.1f} mm^3 is below the expected minimum {vmin * scale ** 3:.1f}")
+    if vmax is not None and vol > vmax * scale ** 3:
+        problems.append(f"volume {vol:.1f} mm^3 is above the expected maximum {vmax * scale ** 3:.1f}")
+    return problems

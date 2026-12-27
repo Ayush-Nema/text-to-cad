@@ -41,6 +41,28 @@ def make_validate_partspec_node():
             new_state["validation_errors"] = []
             return new_state
 
+        # ---- Checks (the oracle the built part is verified against) ----
+        checks = spec.get("checks") or {}
+        exp = checks.get("expected_bbox")
+        if exp and any(float(exp.get(k, 0)) < 0 for k in ("x", "y", "z")):
+            _add_err(errs, "checks.expected_bbox", "expected_bbox values must be >= 0.")
+        vmin, vmax = checks.get("volume_min"), checks.get("volume_max")
+        if vmin is not None and vmax is not None and vmin > vmax:
+            _add_err(errs, "checks.volume_min", f"volume_min ({vmin}) exceeds volume_max ({vmax}).")
+
+        # General path: geometry is written as code, so there is no base/features to
+        # check here, but the build can only be verified if the expected size is known.
+        if spec.get("general_geometry"):
+            if not exp or not any(float(exp.get(k, 0)) > 0 for k in ("x", "y", "z")):
+                _add_err(errs, "checks.expected_bbox",
+                         "general_geometry requires checks.expected_bbox (overall size from the request).")
+            if not spec.get("design_notes"):
+                _add_err(errs, "design_notes", "general_geometry requires design_notes describing the part.")
+            new_state = dict(state)
+            new_state["validation_errors"] = errs
+            new_state["is_valid"] = not any(e["severity"] == "error" for e in errs)
+            return new_state
+
         # ---- Base validation ----
         base = spec.get("base") or {}
         btype = base.get("type")

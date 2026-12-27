@@ -13,12 +13,7 @@ def main():
     llm = ChatOpenAI(model="gpt-4.1-mini")
     out_dir = "output"
 
-    graph = build_graph(
-        llm=llm,
-        out_dir=out_dir,
-        export_step=True,
-        export_stl=True,
-    )
+    graph = build_graph(llm=llm, out_dir=out_dir)
 
     img_bytes = graph.get_graph().draw_mermaid_png(draw_method=MermaidDrawMethod.API)
 

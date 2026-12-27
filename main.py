@@ -14,7 +14,7 @@ load_dotenv()
 
 
 def _parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Text-to-CAD: prompt -> deterministic PartSpec -> STEP/STL")
+    p = argparse.ArgumentParser(description="Text-to-CAD: prompt -> PartSpec -> design .py -> STEP + STL")
     p.add_argument("--model", default="gpt-4.1-mini",
                    help="OpenAI chat model (default: gpt-4.1-mini)")
     p.add_argument("--seed", type=int, default=0,
@@ -22,9 +22,7 @@ def _parse_args() -> argparse.Namespace:
     p.add_argument("--prompt", default=None,
                    help="CAD prompt. If omitted, reads one line from stdin.")
     p.add_argument("--out-dir", default="output",
-                   help="Where STEP/STL exports are written (default: output)")
-    p.add_argument("--no-step", action="store_true", help="Skip STEP export")
-    p.add_argument("--no-stl", action="store_true", help="Skip STL export")
+                   help="Where the design .py and its STEP/STL exports are written (default: output)")
     p.add_argument("--no-print-spec", dest="print_spec", action="store_false",
                    help="Don't print the generated PartSpec JSON")
     return p.parse_args()
@@ -70,12 +68,7 @@ def main() -> None:
     # Combined with temperature=0 (pinned in graph/curate_nodes.py) this gives
     # repeatable PartSpec output for the benchmark harness.
     llm = ChatOpenAI(model=args.model, seed=args.seed)
-    graph = build_graph(
-        llm=llm,
-        out_dir=args.out_dir,
-        export_step=not args.no_step,
-        export_stl=not args.no_stl,
-    )
+    graph = build_graph(llm=llm, out_dir=args.out_dir)
 
     state = {"messages": [HumanMessage(content=prompt)]}
     result = graph.invoke(state)
@@ -86,9 +79,16 @@ def main() -> None:
 
     _print_failure(result)
 
+    errors = [e for e in result.get("validation_errors") or [] if e.get("severity") == "error"]
+    if not result.get("step_path") and errors:
+        print("\n=== Could not build a valid part (repair budget used up) ===")
+        for err in errors:
+            print(f"  - {err['path']}: {err['message']}")
+
     print("\n=== Output ===")
-    print("STEP:", result.get("step_path"))
-    print("STL :", result.get("stl_path"))
+    print("Design:", result.get("design_path"))
+    print("STEP  :", result.get("step_path"))
+    print("STL   :", result.get("stl_path"))
 
     # Non-zero exit if no artifact was produced (so benchmark/runner can detect failures).
     if result.get("step_path") is None and result.get("stl_path") is None:

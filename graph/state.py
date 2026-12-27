@@ -18,9 +18,14 @@ class GraphState(TypedDict, total=False):
     # output of repair loop control
     repair_attempts: int
 
+    # general path: LLM-written design module (build() only, no __main__ block)
+    design_code: str
+
     # output of compile/export node
+    design_path: str
     step_path: str
     stl_path: str
+    metrics: Dict[str, Any]
     compile_failed: bool
 
     # routing / UI

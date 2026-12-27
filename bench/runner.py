@@ -201,6 +201,14 @@ def _evaluate(case: Dict[str, Any], state: Dict[str, Any], wall_s: float, model:
     if not step_exported:
         return res(False, "no STEP exported")
 
+    design_path = state.get("design_path")
+    if not (design_path and Path(design_path).exists()):
+        return res(False, "no design .py written")
+
+    route = "general" if spec.get("general_geometry") else "spec"
+    if expected.get("route") and route != expected["route"]:
+        return res(False, f"route observed={route} expected={expected['route']}")
+
     if expected.get("base_type") and base_type != expected["base_type"]:
         return res(False,
                        f"base_type observed={base_type} expected={expected['base_type']}")
@@ -213,6 +221,12 @@ def _evaluate(case: Dict[str, Any], state: Dict[str, Any], wall_s: float, model:
         ok, msg = _bbox_within_tolerance(bbox_observed or [], expected["bbox_mm"], tol)
         if not ok:
             return res(False, msg)
+
+    if expected.get("volume_mm3"):
+        lo, hi = expected["volume_mm3"]
+        vol = (state.get("metrics") or {}).get("volume_mm3")
+        if vol is None or not lo <= vol <= hi:
+            return res(False, f"volume observed={vol} expected in [{lo}, {hi}] mm^3")
 
     must_include = expected.get("feature_types_include") or []
     for ft in must_include:

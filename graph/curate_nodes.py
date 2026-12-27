@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 import json
-from typing import List, Optional, Tuple
+import re
+from typing import Any, List, Optional, Tuple
 
 from pydantic import ValidationError
 
-from graph.nodes.compiler import compile_and_export, CADCompileError
-from graph.nodes.partspec import PartSpec
+from graph.nodes.compiler import CADCompileError, emit_design, with_main_block
+from graph.nodes.executor import run_design, verify_metrics
+from graph.nodes.partspec import DesignCode, PartSpec
 from graph.state import GraphState
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage, AIMessage
-from prompts import partspec_prompt, partspec_repair_prompt
+from prompts import codegen_prompt, partspec_prompt, partspec_repair_prompt
 
 SPEC_RETRIES = 5
 
@@ -22,12 +24,12 @@ def latest_human_text(messages: List[BaseMessage]) -> str:
     raise ValueError("No HumanMessage found in state['messages'].")
 
 
-def _structured_llm(llm: BaseChatModel):
+def _structured_llm(llm: BaseChatModel, schema=PartSpec):
     # Pin temperature=0 at the node layer so determinism doesn't depend on the caller.
-    return llm.bind(temperature=0).with_structured_output(PartSpec, method="function_calling")
+    return llm.bind(temperature=0).with_structured_output(schema, method="function_calling")
 
 
-def _invoke_spec(structured_llm, llm_messages) -> Tuple[Optional[PartSpec], Optional[ValidationError]]:
+def _invoke_spec(structured_llm, llm_messages) -> Tuple[Optional[Any], Optional[ValidationError]]:
     """The LLM occasionally emits a malformed spec (e.g. base.type set to a
     feature name) and Pydantic raises. Retry a few times before giving up."""
     last_error: Optional[ValidationError] = None
@@ -94,34 +96,82 @@ def make_generate_partspec_node(llm: BaseChatModel):
     return _node
 
 
-def make_compile_export_node(out_dir: str, export_step: bool = True, export_stl: bool = True):
+def safe_part_name(name: str) -> str:
+    """part_name comes from the LLM and becomes a file name and a string inside
+    the design file: keep it to [A-Za-z0-9_-]."""
+    return re.sub(r"[^A-Za-z0-9_-]", "_", name or "")[:64] or "part"
+
+
+def make_compile_export_node(out_dir: str):
+    """design file (emitted from the spec, or LLM-written on the general path)
+    -> subprocess build -> STEP + STL -> verify measurements against the spec."""
+
     def _node(state: GraphState) -> GraphState:
         spec = state.get("parts_spec")
         if not spec:
             raise ValueError("Missing state['parts_spec'] (run generate_partspec first).")
+        part = safe_part_name(spec.get("part_name"))
 
         new_state: GraphState = dict(state)
         try:
-            result = compile_and_export(
-                parts_spec=spec,
-                out_dir=out_dir,
-                export_step=export_step,
-                export_stl=export_stl,
-            )
+            if spec.get("general_geometry"):
+                code = state.get("design_code")
+                if not code:
+                    raise CADCompileError("no design code was generated")
+                source = with_main_block(code, part)
+            else:
+                source = emit_design({**spec, "part_name": part})
+            metrics = run_design(source, out_dir, part)
+            problems = verify_metrics(metrics, spec)
         except CADCompileError as e:
-            # The validator passed but CadQuery raised at compile time. Surface
-            # this as a validation error so the repair loop can address it.
-            new_state["validation_errors"] = list(state.get("validation_errors") or []) + [
-                {"path": "compile", "message": str(e), "severity": "error"}
+            metrics, problems = None, [str(e)]
+
+        if problems:
+            # Replace (not append) so the repair node sees only the latest failure.
+            new_state["validation_errors"] = [
+                {"path": "compile", "message": msg, "severity": "error"} for msg in problems
             ]
             new_state["is_valid"] = False
             new_state["compile_failed"] = True
             return new_state
 
         new_state["compile_failed"] = False
-        for key in ("step_path", "stl_path"):
-            if result[key] is not None:
-                new_state[key] = result[key]
+        new_state["metrics"] = metrics
+        for key in ("design_path", "step_path", "stl_path"):
+            new_state[key] = metrics[key]
+        return new_state
+
+    return _node
+
+
+def make_codegen_node(llm: BaseChatModel):
+    """General path: the LLM writes the CadQuery build() module. Called again with
+    the previous code + errors when execution or verification fails."""
+    structured_llm = _structured_llm(llm, DesignCode)
+
+    def _node(state: GraphState) -> GraphState:
+        spec = state["parts_spec"]
+        previous = state.get("design_code")
+        payload = {
+            "user_request": latest_human_text(state.get("messages", [])),
+            "units": spec.get("units", "mm"),
+            "design_notes": spec.get("design_notes", ""),
+            "checks": spec.get("checks", {}),
+        }
+        if previous:
+            payload["previous_code"] = previous
+            payload["errors"] = [e["message"] for e in state.get("validation_errors") or []]
+        llm_messages = [
+            ("system", codegen_prompt.CODEGEN_SYSTEM_PROMPT),
+            ("human", json.dumps(payload, sort_keys=True)),
+        ]
+        result, _ = _invoke_spec(structured_llm, llm_messages)
+
+        new_state: GraphState = dict(state)
+        if result is not None:
+            new_state["design_code"] = result.code
+        if previous:  # a retry counts against the shared repair budget
+            new_state["repair_attempts"] = int(state.get("repair_attempts", 0)) + 1
         return new_state
 
     return _node
