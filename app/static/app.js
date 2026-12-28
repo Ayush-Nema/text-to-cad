@@ -43,7 +43,7 @@ const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.type = THREE.PCFShadowMap; // PCF honours shadow.radius (per-preset softness); PCFSoft ignores it
 viewerEl.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
 scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
@@ -56,46 +56,73 @@ controls.zoomToCursor = true;
 const key = new THREE.DirectionalLight(0xffffff, 2);
 key.castShadow = true;
 key.shadow.mapSize.set(2048, 2048);
-key.shadow.radius = 4;
-const rim = new THREE.DirectionalLight(0x9fb8ff, 0); // cool back light, used by "dramatic"
-scene.add(key, key.target, rim, rim.target);
+const rim = new THREE.DirectionalLight(0x9fb8ff, 0); // back light that outlines the silhouette
+const head = new THREE.DirectionalLight(0xffffff, 0); // follows the camera (classic CAD shading)
+const hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 0); // sky/ground fill
+scene.add(key, key.target, rim, rim.target, head, head.target, hemi);
 // Invisible floor that only shows the part's shadow.
 const ground = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShadowMaterial({ opacity: 0.35 }));
 ground.receiveShadow = true;
 scene.add(ground);
 
-// key/rim: [intensity, direction]; env: environment strength; shadow: floor shadow opacity (0 = off).
+// Each preset changes light colour and angle, shadow length/softness/strength, the part's
+// material and the viewer backdrop together, so they read as clearly different looks.
+//   key/rim: [intensity, direction, colour]   hemi: [intensity, sky, ground]   head: camera light
+//   shadow: [floor opacity, softness radius] (opacity 0 = no shadows)   part: [colour, roughness, metalness]
 const LIGHTS = {
-  studio:   { env: 0.9, key: [2.2, [1, -1.5, 2.2]], rim: [0, [0, 0, 1]], shadow: 0.35, rough: 0.45, metal: 0.2, exposure: 1.0 },
-  soft:     { env: 1.4, key: [0.7, [0.5, -1, 3]], rim: [0, [0, 0, 1]], shadow: 0.18, rough: 0.6, metal: 0.05, exposure: 1.05 },
-  dramatic: { env: 0.25, key: [4.5, [2, -0.6, 0.9]], rim: [3, [-1.5, 2, 1]], shadow: 0.6, rough: 0.32, metal: 0.45, exposure: 1.1 },
-  metal:    { env: 1.2, key: [1.8, [1, -1.5, 2.2]], rim: [1, [-1.5, 2, 1]], shadow: 0.35, rough: 0.22, metal: 0.95, exposure: 1.1 },
-  flat:     { env: 1.6, key: [0, [0, 0, 1]], rim: [0, [0, 0, 1]], shadow: 0, rough: 0.8, metal: 0, exposure: 0.95 },
+  studio:    { label: "Studio",    env: 0.55, exposure: 1.0,  key: [2.4, [-0.9, -1, 1.1], 0xffffff], rim: [0.8, [1, 1.4, 0.8], 0xdfe8ff], hemi: [0.15, 0xffffff, 0x30343a], head: 0,
+               shadow: [0.6, 1.5], part: [0x9ea8b5, 0.4, 0.2], edges: 0.75, glow: "#1a1f27" },
+  soft:      { label: "Soft",      env: 1.0,  exposure: 1.1,  key: [0.4, [0.2, -0.3, 1], 0xeef4ff], rim: [0], hemi: [1.6, 0xd6e6ff, 0x2a3140], head: 0,
+               shadow: [0.3, 16], part: [0xdfe9f5, 0.95, 0], edges: 0.25, glow: "#202836" },
+  dramatic:  { label: "Dramatic",  env: 0.06, exposure: 1.15, key: [7, [1.6, -0.5, 0.45], 0xfff0dc], rim: [5, [-1.2, 1.6, 0.7], 0x6f9bff], hemi: [0], head: 0,
+               shadow: [0.85, 1], part: [0x98a1ac, 0.35, 0.35], edges: 0.5, glow: "#0b0c0f" },
+  sunset:    { label: "Sunset",    env: 0.2,  exposure: 1.1,  key: [5, [-1.5, -0.9, 0.35], 0xff8f45], rim: [3, [1.3, 1.4, 0.6], 0x4f74ff], hemi: [0.5, 0xffb27a, 0x1b2340], head: 0,
+               shadow: [0.65, 3], part: [0xdcd4c8, 0.5, 0.1], edges: 0.55, glow: "#2b1c17" },
+  metal:     { label: "Metal",     env: 1.7,  exposure: 1.15, key: [2, [1, -1.5, 2.2], 0xffffff], rim: [2, [-1.5, 2, 1], 0xffffff], hemi: [0], head: 0,
+               shadow: [0.4, 3], part: [0xb5bcc5, 0.12, 1], edges: 0.35, glow: "#1a2029" },
+  clay:      { label: "Clay",      env: 0.5,  exposure: 1.05, key: [1.8, [-0.8, -1, 1.4], 0xfff1e0], rim: [0], hemi: [0.7, 0xfff4e8, 0x4a3328], head: 0,
+               shadow: [0.55, 7], part: [0xc7856a, 0.95, 0], edges: 0.3, glow: "#241c18" },
+  technical: { label: "Technical", env: 0,    exposure: 1.0,  key: [0], rim: [0], hemi: [1.1, 0xffffff, 0x8a929c], head: 1.9,
+               shadow: [0, 0], part: [0xe8ecf1, 1, 0], edges: 1, glow: "#1c2128" },
 };
 
 let model = null, edges = null, grid = null, camTween = null, span = 100;
-const opts = { edges: true, wire: false, grid: true, pan: false, light: localStorage.getItem("ttc.light") || "studio", inspect: localStorage.getItem("ttc.inspect") !== "0" };
+const opts = { edges: true, wire: false, grid: true, pan: false, light: LIGHTS[localStorage.getItem("ttc.light")] ? localStorage.getItem("ttc.light") : "studio", inspect: localStorage.getItem("ttc.inspect") !== "0" };
 
 function applyLight() {
   const L = LIGHTS[opts.light] || LIGHTS.studio;
   scene.environmentIntensity = L.env;
   renderer.toneMappingExposure = L.exposure;
   const center = new THREE.Vector3(0, 0, model ? model.geometry.boundingBox.max.z / 2 : 0);
-  for (const [light, [power, dir]] of [[key, L.key], [rim, L.rim]]) {
+  for (const [light, [power = 0, dir = [0, 0, 1], color = 0xffffff]] of [[key, L.key], [rim, L.rim]]) {
     light.intensity = power;
+    light.color.set(color);
     light.target.position.copy(center);
     light.position.copy(new THREE.Vector3(...dir).normalize().multiplyScalar(span * 3).add(center));
   }
-  // Fit the shadow camera tightly around the part so shadows stay sharp.
+  const [hp = 0, sky = 0xffffff, gnd = 0x444444] = L.hemi;
+  hemi.intensity = hp; hemi.color.set(sky); hemi.groundColor.set(gnd);
+  hemi.position.set(0, 0, 1); // Z-up sky
+  head.intensity = L.head;
+  // Low key lights cast long shadows: widen the shadow camera to cover them.
+  const [shadowOpacity, softness] = L.shadow;
+  const reach = span * (1.2 + 1.5 * (1 - Math.min(1, Math.abs(key.position.clone().sub(center).normalize().z) * 1.2)));
   const s = key.shadow.camera;
-  s.left = s.bottom = -span; s.right = s.top = span; s.near = span * 0.5; s.far = span * 6;
+  s.left = s.bottom = -reach; s.right = s.top = reach; s.near = span * 0.5; s.far = span * 6;
   s.updateProjectionMatrix();
+  key.shadow.radius = softness;
   key.shadow.bias = -0.0004; key.shadow.normalBias = span * 0.002;
-  key.castShadow = L.shadow > 0;
-  ground.material.opacity = L.shadow;
-  ground.visible = L.shadow > 0;
-  ground.scale.setScalar(span * 8);
-  if (model) Object.assign(model.material, { roughness: L.rough, metalness: L.metal });
+  key.castShadow = shadowOpacity > 0 && L.key[0] > 0;
+  ground.material.opacity = shadowOpacity;
+  ground.visible = shadowOpacity > 0;
+  ground.scale.setScalar(span * 10);
+  if (model) {
+    const [color, rough, metal] = L.part;
+    model.material.color.set(color);
+    Object.assign(model.material, { roughness: rough, metalness: metal });
+    edges.material.opacity = L.edges;
+  }
+  document.querySelector(".viewer-wrap").style.setProperty("--viewer-glow", L.glow);
   $("#t-light").value = opts.light;
 }
 
@@ -122,6 +149,7 @@ renderer.setAnimationLoop((t) => {
     if (k === 1) camTween = null;
   }
   controls.update();
+  if (head.intensity) { head.position.copy(camera.position); head.target.position.copy(controls.target); }
   renderer.render(scene, camera);
   if (!$("#navpad").classList.contains("collapsed") && model) renderGlobe();
 });
@@ -823,10 +851,13 @@ renderExamples();
 function setPanel(side, collapsed) {
   $("#layout").classList.toggle(`${side}-collapsed`, collapsed);
   document.querySelectorAll(`[data-toggle="${side}"]`).forEach((b) => b.setAttribute("aria-expanded", String(!collapsed)));
-  localStorage.setItem(`ttc.${side}Collapsed`, collapsed ? "1" : "0");
+  if (side === "left") localStorage.setItem("ttc.leftCollapsed", collapsed ? "1" : "0");
 }
 const togglePanel = (side) => setPanel(side, !$("#layout").classList.contains(`${side}-collapsed`));
-["left", "right"].forEach((s) => setPanel(s, localStorage.getItem(`ttc.${s}Collapsed`) === "1"));
+// The pipeline panel (route + progress) always starts open; only the left panel remembers being collapsed.
+setPanel("left", localStorage.getItem("ttc.leftCollapsed") === "1");
+setPanel("right", false);
+localStorage.removeItem("ttc.rightCollapsed");
 // Mirror the current run's status on the collapsed pipeline rail.
 const railStatus = (st) => { $("#rail-status").className = `dot ${st || ""}`; };
 

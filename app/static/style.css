@@ -103,7 +103,7 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line-2); border-bottom-wid
 .dot.ok { background: var(--ok); } .dot.err { background: var(--err); } .dot.warn { background: var(--warn); } .dot.run { background: var(--accent); animation: pulse 1s infinite; }
 
 /* Viewer */
-.viewer-wrap { position: relative; min-width: 0; background: radial-gradient(ellipse at 50% 30%, #1a1f27 0%, var(--bg) 70%); }
+.viewer-wrap { position: relative; min-width: 0; background: radial-gradient(ellipse at 50% 30%, var(--viewer-glow, #1a1f27) 0%, var(--bg) 75%); }
 #viewer { position: absolute; inset: 0; }
 #viewer canvas { display: block; }
 .viewer-empty { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; pointer-events: none; }
