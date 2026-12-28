@@ -29,6 +29,9 @@ MODELLING RULES:
 
 ON REFINE: if base_code is given, the user is changing an existing part (user_request is the change). Start from
 base_code and change only what the change needs; keep everything else, including variable names, as it is.
+If user_request ends with "(Selected face — ...)", that is the face the user clicked on the built part (center and
+size in the built part's coordinates, mm): apply the change to that face, e.g. select it with a face selector or a
+workplane at its center.
 
 ON RETRY: read each error; fix the cause with the smallest change. Errors prefixed with a "[...]" label or line
 number point at the failing statement. Measurement errors ("bounding box ... does not match", "N solids") mean the
