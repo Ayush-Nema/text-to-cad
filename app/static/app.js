@@ -62,7 +62,7 @@ const LIGHTS = {
 };
 
 let model = null, edges = null, grid = null, camTween = null, span = 100;
-const opts = { edges: true, wire: false, grid: true, pan: false, light: localStorage.getItem("ttc.light") || "studio" };
+const opts = { edges: true, wire: false, grid: true, pan: false, light: localStorage.getItem("ttc.light") || "studio", inspect: localStorage.getItem("ttc.inspect") !== "0" };
 
 function applyLight() {
   const L = LIGHTS[opts.light] || LIGHTS.studio;
@@ -106,39 +106,174 @@ renderer.setAnimationLoop((t) => {
 });
 
 function clearModel() {
+  clearFace(true);
   for (const o of [model, edges, grid]) if (o) { scene.remove(o); o.geometry?.dispose(); }
-  model = edges = grid = null;
+  model = edges = grid = faceData = null;
+  $("#t-inspect").disabled = true;
 }
 
-function loadSTL(url) {
-  return new Promise((resolve, reject) => {
-    new STLLoader().load(url, (geo) => {
-      clearModel();
-      geo.computeBoundingBox();
-      const bb = geo.boundingBox, c = bb.getCenter(new THREE.Vector3());
-      geo.translate(-c.x, -c.y, -bb.min.z); // centered, resting on the grid
-      // STL normals are per facet: smooth across curved faces, keep edges sharper than 30° crisp.
-      const smooth = toCreasedNormals(geo, THREE.MathUtils.degToRad(30));
-      smooth.computeBoundingBox();
-      model = new THREE.Mesh(smooth, new THREE.MeshStandardMaterial({ color: 0xb9c3d1, metalness: 0.15, roughness: 0.5, polygonOffset: true, polygonOffsetFactor: 1 }));
-      edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo, 25), new THREE.LineBasicMaterial({ color: 0x0b0d10, transparent: true, opacity: 0.7 }));
-      const size = bb.getSize(new THREE.Vector3());
-      span = Math.max(size.x, size.y, size.z);
-      geo.dispose();
-      model.castShadow = model.receiveShadow = true;
-      const step = 10 ** Math.floor(Math.log10(span / 2));
-      const gsize = Math.ceil((span * 3) / step) * step;
-      grid = new THREE.GridHelper(gsize, Math.round(gsize / step), 0x3a4250, 0x232831);
-      grid.rotation.x = Math.PI / 2;
-      grid.position.z = span * 1e-3; // above the shadow floor
-      scene.add(model, edges, grid);
-      applyOpts();
-      applyLight();
-      setView("iso", false);
-      resolve();
-    }, undefined, reject);
-  });
+// Prefer the per-face mesh (real CAD faces, pickable); fall back to the STL for older runs.
+async function loadModel(files) {
+  // Runs recorded before the server reported `faces` may still have the file next to the STL.
+  const facesUrl = files.faces || files.stl?.replace(/\.stl$/, ".faces.json");
+  if (facesUrl) {
+    try {
+      const res = await fetch(facesUrl);
+      if (res.ok) {
+        const d = await res.json();
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute("position", new THREE.Float32BufferAttribute(d.positions, 3));
+        geo.setIndex(d.indices);
+        geo.computeVertexNormals(); // vertices aren't shared across faces: smooth within a face, sharp between
+        const triFace = new Uint32Array(d.indices.length / 3);
+        d.ranges.forEach(([s, n], i) => triFace.fill(i, s, s + n));
+        return showGeometry(geo, geo.clone(), { ...d, triFace });
+      }
+    } catch { /* fall through to STL */ }
+  }
+  const geo = await new STLLoader().loadAsync(files.stl);
+  // STL normals are per facet: smooth across curved faces, keep edges sharper than 30° crisp.
+  return showGeometry(toCreasedNormals(geo, THREE.MathUtils.degToRad(30)), geo, null);
 }
+
+function showGeometry(geo, edgeSrc, faces) {
+  clearModel();
+  geo.computeBoundingBox();
+  const bb = geo.boundingBox.clone(), c = bb.getCenter(new THREE.Vector3());
+  modelOffset.set(-c.x, -c.y, -bb.min.z); // centered, resting on the grid
+  geo.translate(modelOffset.x, modelOffset.y, modelOffset.z);
+  edgeSrc.translate(modelOffset.x, modelOffset.y, modelOffset.z);
+  geo.computeBoundingBox();
+  model = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0xb9c3d1, metalness: 0.15, roughness: 0.5, polygonOffset: true, polygonOffsetFactor: 1 }));
+  edges = new THREE.LineSegments(new THREE.EdgesGeometry(edgeSrc, 25), new THREE.LineBasicMaterial({ color: 0x0b0d10, transparent: true, opacity: 0.7 }));
+  edgeSrc.dispose();
+  const size = bb.getSize(new THREE.Vector3());
+  span = Math.max(size.x, size.y, size.z);
+  model.castShadow = model.receiveShadow = true;
+  const step = 10 ** Math.floor(Math.log10(span / 2));
+  const gsize = Math.ceil((span * 3) / step) * step;
+  grid = new THREE.GridHelper(gsize, Math.round(gsize / step), 0x3a4250, 0x232831);
+  grid.rotation.x = Math.PI / 2;
+  grid.position.z = span * 1e-3; // above the shadow floor
+  scene.add(model, edges, grid);
+  faceData = faces;
+  $("#t-inspect").disabled = !faces;
+  $("#t-inspect").title = faces ? "Inspect faces on hover (H)" : "Face data isn't available for this run. Generate again to inspect faces.";
+  applyOpts();
+  applyLight();
+  setView("iso", false);
+}
+
+/* ---------------- Face inspector ---------------- */
+let faceData = null, hoverFace = -1, pinnedFace = -1;
+const modelOffset = new THREE.Vector3();
+const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2();
+const hlMat = (color, opacity) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+const hoverMesh = new THREE.Mesh(new THREE.BufferGeometry(), hlMat(0x5b8cff, 0.45));
+const pinMesh = new THREE.Mesh(new THREE.BufferGeometry(), hlMat(0xf5b84a, 0.5));
+hoverMesh.visible = pinMesh.visible = false;
+hoverMesh.renderOrder = pinMesh.renderOrder = 2;
+scene.add(hoverMesh, pinMesh);
+
+// Highlight one face by drawing a range of the model's own buffers (no copying).
+function showFaceMesh(mesh, id) {
+  if (id < 0 || !model) { mesh.visible = false; return; }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", model.geometry.attributes.position);
+  g.setIndex(model.geometry.index);
+  const [s, n] = faceData.ranges[id];
+  g.setDrawRange(s * 3, n * 3);
+  mesh.geometry = g;
+  mesh.visible = true;
+}
+
+function pickFace(e) {
+  const r = renderer.domElement.getBoundingClientRect();
+  ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  const hit = raycaster.intersectObject(model, false)[0];
+  return hit ? faceData.triFace[hit.faceIndex] : -1;
+}
+
+const n3 = (v) => v.map((x) => fmt(x, 3));
+function dirLabel(v) {
+  const axes = ["X", "Y", "Z"], i = v.findIndex((x) => Math.abs(Math.abs(x) - 1) < 1e-3);
+  return i >= 0 ? `${v[i] > 0 ? "+" : "−"}${axes[i]}` : `(${n3(v).join(", ")})`;
+}
+const axisLabel = (v) => dirLabel(v).replace(/^[+−]/, "");
+const TYPE_NAME = { plane: "Plane", cylinder: "Cylinder", cone: "Cone", sphere: "Sphere", torus: "Torus", bspline: "Freeform (B-spline)", bezier: "Freeform (Bézier)", revolution: "Surface of revolution", extrusion: "Extruded surface", offset: "Offset surface" };
+
+function faceCardHTML(id, pinned) {
+  const f = faceData.faces[id], rows = [];
+  if (f.type === "plane") {
+    rows.push(["Normal", dirLabel(f.normal)]);
+    const axis = f.normal.findIndex((x) => Math.abs(Math.abs(x) - 1) < 1e-3);
+    if (axis >= 0) rows.push([`${"XYZ"[axis]} position`, `${fmt(f.center[axis])} mm`]);
+  }
+  if (f.radius != null) rows.push(["Diameter", `Ø ${fmt(f.radius * 2, 3)} mm`], ["Radius", `${fmt(f.radius, 3)} mm`]);
+  if (f.half_angle_deg != null) rows.push(["Half angle", `${fmt(f.half_angle_deg)}°`]);
+  if (f.major_radius != null) rows.push(["Major radius", `${fmt(f.major_radius, 3)} mm`], ["Minor radius", `${fmt(f.minor_radius, 3)} mm`]);
+  if (f.axis) rows.push(["Axis", axisLabel(f.axis)]);
+  rows.push(["Area", `${num(f.area)} mm²`], ["Center", `(${n3(f.center).join(", ")})`]);
+  return `<div class="fc-head"><span class="fc-type t-${esc(f.type)}">${esc(TYPE_NAME[f.type] || f.type)}</span><span class="fc-id">Face ${id + 1} of ${faceData.faces.length}</span></div>
+    <dl class="kv">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
+    <div class="fc-foot">${pinned ? "Pinned · click empty space or Esc to clear" : "Click to pin"}</div>`;
+}
+
+function placeCard(e) {
+  const card = $("#face-card"), wrap = viewerEl.getBoundingClientRect();
+  let x = e.clientX - wrap.left + 16, y = e.clientY - wrap.top + 16;
+  if (x + card.offsetWidth > wrap.width - 8) x = e.clientX - wrap.left - card.offsetWidth - 16;
+  if (y + card.offsetHeight > wrap.height - 8) y = e.clientY - wrap.top - card.offsetHeight - 16;
+  card.style.transform = `translate(${Math.max(8, x)}px, ${Math.max(8, y)}px)`;
+}
+
+function setHover(id, e) {
+  if (id !== hoverFace) {
+    hoverFace = id;
+    showFaceMesh(hoverMesh, id === pinnedFace ? -1 : id);
+  }
+  const card = $("#face-card"), shown = id >= 0 ? id : pinnedFace;
+  card.classList.toggle("hidden", shown < 0);
+  if (shown >= 0) {
+    card.innerHTML = faceCardHTML(shown, shown === pinnedFace);
+    card.classList.toggle("pinned", shown === pinnedFace);
+    if (id >= 0 || !card.dataset.placed) placeCard(e);
+    card.dataset.placed = "1";
+  }
+  renderer.domElement.style.cursor = id >= 0 ? "pointer" : opts.pan ? "move" : "grab";
+}
+
+function clearFace(all) {
+  hoverFace = -1; hoverMesh.visible = false;
+  if (all) { pinnedFace = -1; pinMesh.visible = false; }
+  const card = $("#face-card");
+  if (pinnedFace < 0) { card.classList.add("hidden"); delete card.dataset.placed; }
+  else card.innerHTML = faceCardHTML(pinnedFace, true);
+}
+
+let pickRaf = 0, downAt = null;
+const canvas = renderer.domElement;
+canvas.addEventListener("pointermove", (e) => {
+  if (!opts.inspect || !faceData || e.pointerType !== "mouse") return;
+  if (e.buttons) { if (hoverFace >= 0) clearFace(false); return; } // dragging the view
+  cancelAnimationFrame(pickRaf);
+  pickRaf = requestAnimationFrame(() => setHover(pickFace(e), e));
+});
+canvas.addEventListener("pointerleave", () => { cancelAnimationFrame(pickRaf); if (hoverFace >= 0) clearFace(false); });
+canvas.addEventListener("pointerdown", (e) => { downAt = [e.clientX, e.clientY]; });
+canvas.addEventListener("pointerup", (e) => {
+  if (!opts.inspect || !faceData || !downAt || e.button !== 0) return;
+  const moved = Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 4; // a drag, not a click
+  downAt = null;
+  if (moved) return;
+  const id = pickFace(e);
+  pinnedFace = id === pinnedFace ? -1 : id;
+  showFaceMesh(pinMesh, pinnedFace);
+  hoverFace = -2; // force refresh
+  if (pinnedFace < 0) clearFace(false);
+  setHover(id === pinnedFace ? id : -1, e);
+});
 
 function applyOpts() {
   // Pan mode swaps left-drag to pan (right-drag / Shift+drag always pan).
@@ -161,6 +296,8 @@ function applyOpts() {
   $("#t-edges").classList.toggle("on", opts.edges);
   $("#t-wire").classList.toggle("on", opts.wire);
   $("#t-grid").classList.toggle("on", opts.grid);
+  $("#t-inspect").classList.toggle("on", opts.inspect && !!faceData);
+  $("#t-inspect").setAttribute("aria-pressed", String(opts.inspect));
 }
 
 const VIEWS = { iso: [1, -1, 0.8], top: [0, -1e-3, 1], front: [0, -1, 0], right: [1, 0, 0] };
@@ -181,6 +318,12 @@ document.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("clic
 $("#t-edges").onclick = () => { opts.edges = !opts.edges; applyOpts(); };
 $("#t-wire").onclick = () => { opts.wire = !opts.wire; applyOpts(); };
 $("#t-grid").onclick = () => { opts.grid = !opts.grid; applyOpts(); };
+$("#t-inspect").onclick = () => {
+  opts.inspect = !opts.inspect;
+  localStorage.setItem("ttc.inspect", opts.inspect ? "1" : "0");
+  if (!opts.inspect) clearFace(true);
+  applyOpts();
+};
 $("#t-light").onchange = (e) => { opts.light = e.target.value; localStorage.setItem("ttc.light", opts.light); applyLight(); };
 $("#t-rotate").onclick = () => { opts.pan = false; applyOpts(); };
 
@@ -399,7 +542,7 @@ async function finish(ev, run, live) {
     $("#dims").innerHTML = ["X", "Y", "Z"].map((a, i) => `<span>${a} <b>${fmt(m.bbox_mm[i])}</b></span>`).join("") + `<span>V <b>${num(m.volume_mm3)}</b> mm³</span>`;
     $("#dl-step").href = r.files.step; $("#dl-stl").href = r.files.stl; $("#dl-py").href = r.files.design;
     try {
-      await loadSTL(r.files.stl);
+      await loadModel(r.files);
       ["#toolbar", "#dims", "#downloads", "#navpad"].forEach((s) => $(s).classList.remove("hidden"));
       setNavOpen(localStorage.getItem(NAV_KEY) === "1");
       // Draw the eye to the collapsed panel until the user has opened it once.
@@ -577,6 +720,7 @@ document.addEventListener("keydown", (e) => {
   else if (k === "e") $("#t-edges").click();
   else if (k === "w") $("#t-wire").click();
   else if (k === "g") $("#t-grid").click();
+  else if (k === "h") $("#t-inspect").click();
   else if (k === "l") { const ks = Object.keys(LIGHTS); $("#t-light").value = ks[(ks.indexOf(opts.light) + 1) % ks.length]; $("#t-light").dispatchEvent(new Event("change")); }
   else if (k === "p") { opts.pan = !opts.pan; applyOpts(); }
   else if (k === "n" && model) $("#nav-toggle").click();
@@ -584,6 +728,7 @@ document.addEventListener("keydown", (e) => {
   else if (k === "+" || k === "=") nudge("in", false, 2);
   else if (k === "-") nudge("out", false, 2);
   else if (k === "0") setView("fit");
+  else if (k === "escape" && pinnedFace >= 0) clearFace(true);
   else if (k === "escape") newPart();
   else if (k === "/") { e.preventDefault(); $("#prompt").focus(); }
 });

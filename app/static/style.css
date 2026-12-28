@@ -204,3 +204,15 @@ pre.code { margin: 0; max-height: 340px; overflow: auto; background: var(--bg); 
 }
 
 .downloads svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+
+.toolbar button:disabled { opacity: .4; cursor: not-allowed; }
+.face-card { position: absolute; left: 0; top: 0; z-index: 5; width: 230px; padding: 10px 12px; border-radius: 10px; background: #14171cf2; border: 1px solid var(--line-2); box-shadow: 0 8px 24px #0008; pointer-events: none; font-size: 12px; }
+.face-card.pinned { border-color: #f5b84a88; }
+.fc-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 8px; }
+.fc-type { font-weight: 650; font-size: 13px; }
+.fc-type::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; background: var(--accent); }
+.fc-type.t-cylinder::before, .fc-type.t-cone::before { border-radius: 50%; background: var(--ok); }
+.fc-type.t-sphere::before, .fc-type.t-torus::before { border-radius: 50%; background: #c792ea; }
+.fc-type.t-bspline::before, .fc-type.t-bezier::before { background: var(--warn); }
+.fc-id { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.fc-foot { margin-top: 8px; font-size: 11px; color: var(--muted); }
