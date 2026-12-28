@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { STLLoader } from "three/addons/loaders/STLLoader.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { toCreasedNormals } from "three/addons/utils/BufferGeometryUtils.js";
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -28,6 +29,9 @@ const STEP_INFO = {
 const viewerEl = $("#viewer");
 const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 viewerEl.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
 scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
@@ -37,12 +41,51 @@ camera.position.set(100, -100, 80);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.zoomToCursor = true;
-const key = new THREE.DirectionalLight(0xffffff, 1.2);
-key.position.set(1, -1.5, 2);
-scene.add(key, new THREE.AmbientLight(0xffffff, 0.15));
+const key = new THREE.DirectionalLight(0xffffff, 2);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+key.shadow.radius = 4;
+const rim = new THREE.DirectionalLight(0x9fb8ff, 0); // cool back light, used by "dramatic"
+scene.add(key, key.target, rim, rim.target);
+// Invisible floor that only shows the part's shadow.
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShadowMaterial({ opacity: 0.35 }));
+ground.receiveShadow = true;
+scene.add(ground);
 
-let model = null, edges = null, grid = null, camTween = null;
-const opts = { edges: true, wire: false, grid: true, pan: false };
+// key/rim: [intensity, direction]; env: environment strength; shadow: floor shadow opacity (0 = off).
+const LIGHTS = {
+  studio:   { env: 0.9, key: [2.2, [1, -1.5, 2.2]], rim: [0, [0, 0, 1]], shadow: 0.35, rough: 0.45, metal: 0.2, exposure: 1.0 },
+  soft:     { env: 1.4, key: [0.7, [0.5, -1, 3]], rim: [0, [0, 0, 1]], shadow: 0.18, rough: 0.6, metal: 0.05, exposure: 1.05 },
+  dramatic: { env: 0.25, key: [4.5, [2, -0.6, 0.9]], rim: [3, [-1.5, 2, 1]], shadow: 0.6, rough: 0.32, metal: 0.45, exposure: 1.1 },
+  metal:    { env: 1.2, key: [1.8, [1, -1.5, 2.2]], rim: [1, [-1.5, 2, 1]], shadow: 0.35, rough: 0.22, metal: 0.95, exposure: 1.1 },
+  flat:     { env: 1.6, key: [0, [0, 0, 1]], rim: [0, [0, 0, 1]], shadow: 0, rough: 0.8, metal: 0, exposure: 0.95 },
+};
+
+let model = null, edges = null, grid = null, camTween = null, span = 100;
+const opts = { edges: true, wire: false, grid: true, pan: false, light: localStorage.getItem("ttc.light") || "studio" };
+
+function applyLight() {
+  const L = LIGHTS[opts.light] || LIGHTS.studio;
+  scene.environmentIntensity = L.env;
+  renderer.toneMappingExposure = L.exposure;
+  const center = new THREE.Vector3(0, 0, model ? model.geometry.boundingBox.max.z / 2 : 0);
+  for (const [light, [power, dir]] of [[key, L.key], [rim, L.rim]]) {
+    light.intensity = power;
+    light.target.position.copy(center);
+    light.position.copy(new THREE.Vector3(...dir).normalize().multiplyScalar(span * 3).add(center));
+  }
+  // Fit the shadow camera tightly around the part so shadows stay sharp.
+  const s = key.shadow.camera;
+  s.left = s.bottom = -span; s.right = s.top = span; s.near = span * 0.5; s.far = span * 6;
+  s.updateProjectionMatrix();
+  key.shadow.bias = -0.0004; key.shadow.normalBias = span * 0.002;
+  key.castShadow = L.shadow > 0;
+  ground.material.opacity = L.shadow;
+  ground.visible = L.shadow > 0;
+  ground.scale.setScalar(span * 8);
+  if (model) Object.assign(model.material, { roughness: L.rough, metalness: L.metal });
+  $("#t-light").value = opts.light;
+}
 
 function resize() {
   const { clientWidth: w, clientHeight: h } = viewerEl;
@@ -74,16 +117,23 @@ function loadSTL(url) {
       geo.computeBoundingBox();
       const bb = geo.boundingBox, c = bb.getCenter(new THREE.Vector3());
       geo.translate(-c.x, -c.y, -bb.min.z); // centered, resting on the grid
-      geo.computeVertexNormals();
-      model = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0xb9c3d1, metalness: 0.15, roughness: 0.5, polygonOffset: true, polygonOffsetFactor: 1 }));
+      // STL normals are per facet: smooth across curved faces, keep edges sharper than 30° crisp.
+      const smooth = toCreasedNormals(geo, THREE.MathUtils.degToRad(30));
+      smooth.computeBoundingBox();
+      model = new THREE.Mesh(smooth, new THREE.MeshStandardMaterial({ color: 0xb9c3d1, metalness: 0.15, roughness: 0.5, polygonOffset: true, polygonOffsetFactor: 1 }));
       edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo, 25), new THREE.LineBasicMaterial({ color: 0x0b0d10, transparent: true, opacity: 0.7 }));
-      const size = bb.getSize(new THREE.Vector3()), span = Math.max(size.x, size.y, size.z);
+      const size = bb.getSize(new THREE.Vector3());
+      span = Math.max(size.x, size.y, size.z);
+      geo.dispose();
+      model.castShadow = model.receiveShadow = true;
       const step = 10 ** Math.floor(Math.log10(span / 2));
       const gsize = Math.ceil((span * 3) / step) * step;
       grid = new THREE.GridHelper(gsize, Math.round(gsize / step), 0x3a4250, 0x232831);
       grid.rotation.x = Math.PI / 2;
+      grid.position.z = span * 1e-3; // above the shadow floor
       scene.add(model, edges, grid);
       applyOpts();
+      applyLight();
       setView("iso", false);
       resolve();
     }, undefined, reject);
@@ -131,6 +181,7 @@ document.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("clic
 $("#t-edges").onclick = () => { opts.edges = !opts.edges; applyOpts(); };
 $("#t-wire").onclick = () => { opts.wire = !opts.wire; applyOpts(); };
 $("#t-grid").onclick = () => { opts.grid = !opts.grid; applyOpts(); };
+$("#t-light").onchange = (e) => { opts.light = e.target.value; localStorage.setItem("ttc.light", opts.light); applyLight(); };
 $("#t-rotate").onclick = () => { opts.pan = false; applyOpts(); };
 
 /* Nav pad: each arrow applies a small step per frame while held. */
@@ -517,6 +568,7 @@ document.addEventListener("keydown", (e) => {
   else if (k === "e") $("#t-edges").click();
   else if (k === "w") $("#t-wire").click();
   else if (k === "g") $("#t-grid").click();
+  else if (k === "l") { const ks = Object.keys(LIGHTS); $("#t-light").value = ks[(ks.indexOf(opts.light) + 1) % ks.length]; $("#t-light").dispatchEvent(new Event("change")); }
   else if (k === "p") { opts.pan = !opts.pan; applyOpts(); }
   else if (k === "n" && model) $("#nav-toggle").click();
   else if (k.startsWith("arrow")) { e.preventDefault(); nudge(k.slice(5), e.shiftKey ? !opts.pan : opts.pan, 2); } // Shift = other mode
