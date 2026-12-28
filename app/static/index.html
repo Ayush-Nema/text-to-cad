@@ -153,7 +153,7 @@
   <!-- Right: pipeline -->
   <aside class="panel right" id="panel-right">
     <button class="rail" data-toggle="right" aria-expanded="false" aria-controls="right-body" title="Show pipeline panel (])"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg><span class="dot" id="rail-status"></span><span class="rail-label">Pipeline</span></button>
-    <div class="panel-top"><button class="collapse-btn" data-toggle="right" aria-expanded="true" aria-controls="right-body" title="Hide panel (])"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button><span class="panel-title">Pipeline</span><div class="pipe-meta"><span id="route-badge" class="badge hidden"></span><span id="timer" class="mono muted"></span></div></div>
+    <div class="panel-top"><button class="collapse-btn" data-toggle="right" aria-expanded="true" aria-controls="right-body" title="Hide panel (])"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button><span class="panel-title">Pipeline</span><div class="pipe-meta"><span id="route-badge" class="badge hidden"></span><span class="meta-pill" title="Tokens used by this request, and their estimated cost"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7.5 4.5v9L12 21l-7.5-4.5v-9z"/><path d="M12 8v8M9 10.5h6"/></svg><span id="usage"></span></span><span class="meta-pill" title="Time elapsed"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2M10 2h4"/></svg><span id="timer"></span></span></div></div>
     <div class="panel-body" id="right-body">
     <div class="pipe-head"><div id="run-title" class="run-title muted">No run yet</div></div>
     <ol id="steps" class="steps"></ol>

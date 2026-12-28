@@ -436,6 +436,41 @@ function setView(name, animate = true) {
   else camera.position.copy(position);
 }
 
+/* Time and token usage per request. Prices come from the model menu's options (US$ per 1M tokens). */
+const fmtTok = (n) => (n >= 1e4 ? `${(n / 1e3).toFixed(0)}k` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n));
+const fmtSecs = (ms) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`);
+function costUSD(model, tok) {
+  const o = [...$("#model").options].find((x) => x.value === model);
+  const [pin, pout] = (o?.dataset.price || "").split("/").map((x) => parseFloat(x.replace(/[^0-9.]/g, "")));
+  return o && tok ? (tok.in * pin + tok.out * pout) / 1e6 : null;
+}
+// Small amounts read better in cents: 0.0088 -> "0.88¢", 0.034 -> "3.4¢", 1.25 -> "$1.25".
+const fmtUSD = (c) => (c == null ? "" : c >= 1 ? `≈$${c.toFixed(2)}` : `≈${(c * 100).toFixed(c * 100 < 1 ? 2 : 1)}¢`);
+// A finished run's totals come from its done/error event; a live run sums its finished steps.
+function runUsage(run) {
+  const end = run.events.find((e) => (e.type === "done" || e.type === "error") && e.usage);
+  if (end) return { tok: end.usage, ms: end.elapsed_ms };
+  const tok = { in: 0, out: 0 };
+  for (const e of run.events) if (e.tokens) { tok.in += e.tokens.in; tok.out += e.tokens.out; }
+  return { tok, ms: null };
+}
+function showUsage(run) {
+  const { tok } = runUsage(run), n = tok.in + tok.out;
+  $("#usage").innerHTML = n ? `${fmtTok(n)}<span class="sep">·</span>${fmtUSD(costUSD(run.model, tok))}` : "";
+}
+// Result footer: time, tokens (with the input/output split as a bar) and estimated cost.
+function usageLine(run) {
+  const { tok, ms } = runUsage(run), n = tok.in + tok.out;
+  if (!n && ms == null) return "";
+  const pin = n ? Math.max(2, Math.round((tok.in / n) * 100)) : 0;
+  const tile = (k, v, sub) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div><div class="sub">${sub}</div></div>`;
+  return `<div class="usage-strip" title="Totals for this request, including retries">
+    ${tile("Time", ms != null ? `${(ms / 1000).toFixed(1)}<small>s</small>` : "—", "end to end")}
+    ${tile("Tokens", n ? n.toLocaleString() : "—", n ? `<span class="bar"><i style="width:${pin}%"></i></span><span class="split"><span class="in">${fmtTok(tok.in)} in</span><span class="out">${fmtTok(tok.out)} out</span></span>` : "")}
+    ${tile("Cost", n ? fmtUSD(costUSD(run.model, tok)) : "—", esc(run.model))}
+  </div>`;
+}
+
 /* Model picker: a menu built from the hidden #model <select>, which stays the single source of truth. */
 const costMeter = (n) => `<span class="cost" title="Relative cost">${[1, 2, 3].map((k) => `<i class="${k <= n ? "on" : ""}">$</i>`).join("")}</span>`;
 const priceLine = (p) => {
@@ -448,7 +483,7 @@ function renderModelPicker() {
     [...g.children].map((o) => `<button type="button" class="ms-item" role="menuitemradio" aria-checked="${o.value === sel.value}" data-model="${esc(o.value)}">
       <span class="ck" aria-hidden="true">✓</span><span class="nm">${esc(o.textContent)}</span>${costMeter(+o.dataset.cost)}
       <span class="ds">${esc(o.dataset.desc)}</span>${priceLine(o.dataset.price)}</button>`).join("")).join("")
-    + `<div class="ms-foot">Input = what the app sends the model; output = what the model writes back. A part typically costs about 1–2¢ with gpt-5.4-mini; retries cost more.</div>`;
+    + `<div class="ms-foot">Input = what the app sends the model; output = what the model writes back. A part that builds first try uses about 9k tokens (≈1¢ on gpt-5.4-mini); each retry adds more. Every run shows its own count.</div>`;
   const cur = sel.selectedOptions[0];
   $("#ms-cur").innerHTML = `${esc(cur.textContent)}${costMeter(+cur.dataset.cost)}`;
 }
@@ -767,6 +802,7 @@ function resetPipeline(run) {
   $("#run-title").classList.toggle("muted", !run);
   $("#route-badge").classList.add("hidden");
   $("#timer").textContent = "";
+  $("#usage").textContent = "";
   ["#toolbar", "#dims", "#downloads", "#viewer-busy", "#navpad"].forEach((s) => $(s).classList.add("hidden"));
   $("#downloads").open = false;
   $("#viewer-empty h2").textContent = "Describe a part to begin";
@@ -793,7 +829,10 @@ function apply(ev, run, live) {
     let [st, sum, body, open] = ev.error ? ["err", "Crashed", errList([{ message: ev.error }]), true] : describe(ev.node, ev.data, run);
     li.className = `step ${st}${open ? " open" : ""}`;
     li.querySelector(".icon").textContent = { ok: "✓", err: "!", warn: "?" }[st];
-    li.querySelector(".ms").textContent = ev.ms >= 1000 ? `${(ev.ms / 1000).toFixed(1)}s` : `${ev.ms}ms`;
+    const tk = ev.tokens && ev.tokens.in + ev.tokens.out;
+    li.querySelector(".ms").innerHTML = (tk ? `<span class="tok">${fmtTok(tk)} tok</span>` : "") + fmtSecs(ev.ms);
+    li.querySelector(".ms").title = tk ? `${ev.tokens.in.toLocaleString()} input + ${ev.tokens.out.toLocaleString()} output tokens` : "";
+    showUsage(run);
     li.querySelector(".step-sub").textContent = sum;
     li.querySelector(".step-body").innerHTML = body;
     li.querySelector(".step-head").setAttribute("aria-expanded", String(open));
@@ -858,6 +897,10 @@ async function finish(ev, run, live) {
     empty("No valid part", "Every repair attempt failed verification. Details are on the right.");
     out.innerHTML = failureCard(run);
   }
+  out.insertAdjacentHTML("beforeend", usageLine(run));
+  showUsage(run);
+  const { ms } = runUsage(run);
+  if (ms != null) $("#timer").textContent = `${(ms / 1000).toFixed(1)}s`;
   if (live) {
     clearInterval(timerId);
     save();
@@ -990,7 +1033,7 @@ function show(run) {
   run.result = run.lastSpec = run.firstSpec = run.lastErrors = run.advice = undefined;
   run.events.forEach((ev) => apply(ev, run, false));
   const total = run.events.reduce((s, e) => s + (e.ms || 0), 0);
-  if (total) $("#timer").textContent = `${(total / 1000).toFixed(1)}s`;
+  if (total && runUsage(run).ms == null) $("#timer").textContent = `${(total / 1000).toFixed(1)}s`; // runs saved before elapsed_ms existed
   renderHistory();
   renderComposer();
 }
