@@ -97,6 +97,9 @@ def main() -> None:
     print("Design:", result.get("design_path"))
     print("STEP  :", result.get("step_path"))
     print("STL   :", result.get("stl_path"))
+    print("Drawing:", (result.get("metrics") or {}).get("drawing_path"))
+    for w in result.get("dfm_warnings") or []:
+        print("  manufacturability warning:", w)
 
     # Non-zero exit if no artifact was produced (so benchmark/runner can detect failures).
     if result.get("step_path") is None and result.get("stl_path") is None:

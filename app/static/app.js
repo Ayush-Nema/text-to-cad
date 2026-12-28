@@ -133,7 +133,7 @@ function applyLight() {
     edges.material.opacity = L.edges;
   }
   document.querySelector(".viewer-wrap").style.setProperty("--viewer-glow", L.glow);
-  $("#t-light").value = opts.light;
+  markLight(opts.light);
 }
 
 function resize() {
@@ -389,9 +389,13 @@ function applyOpts() {
   edges.visible = opts.edges && !opts.wire;
   model.material.wireframe = opts.wire;
   grid.visible = opts.grid;
-  $("#t-edges").classList.toggle("on", opts.edges);
-  $("#t-wire").classList.toggle("on", opts.wire);
-  $("#t-grid").classList.toggle("on", opts.grid);
+  for (const k of ["edges", "wire", "grid"]) {
+    $(`#t-${k}`).classList.toggle("on", opts[k]);
+    $(`#t-${k}`).setAttribute("aria-pressed", String(opts[k]));
+  }
+  // Wireframe draws every edge itself, so the Edges toggle has no effect while it is on.
+  $("#t-edges").classList.toggle("muted-on", opts.wire);
+  $("#t-edges").title = opts.wire ? "Edges are part of the wireframe; turn Wire off to use this (E)" : "Show the part's edges (E)";
   $("#t-inspect").classList.toggle("on", opts.inspect && !!faceData);
   $("#t-inspect").setAttribute("aria-pressed", String(opts.inspect));
 }
@@ -500,10 +504,10 @@ renderModelPicker();
 document.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => { setView(b.dataset.view); $("#viewsel").open = false; }));
 // The picker's button shows the last view chosen (menu or I/T/F/R keys).
 function markView(name) {
-  const b = document.querySelector(`.view-menu [data-view="${name}"]`);
+  const b = document.querySelector(`.tmenu-list [data-view="${name}"]`);
   if (!b) return;
   $("#view-cur").innerHTML = b.querySelector("svg").outerHTML + b.querySelector("span").outerHTML;
-  document.querySelectorAll(".view-menu [data-view]").forEach((x) => x.classList.toggle("on", x === b));
+  document.querySelectorAll(".tmenu-list [data-view]").forEach((x) => x.classList.toggle("on", x === b));
 }
 $("#t-edges").onclick = () => { opts.edges = !opts.edges; applyOpts(); };
 $("#t-wire").onclick = () => { opts.wire = !opts.wire; applyOpts(); };
@@ -514,7 +518,23 @@ $("#t-inspect").onclick = () => {
   if (!opts.inspect) clearFace(true);
   applyOpts();
 };
-$("#t-light").onchange = (e) => { opts.light = e.target.value; localStorage.setItem("ttc.light", opts.light); applyLight(); };
+function setLight(name) {
+  opts.light = name;
+  localStorage.setItem("ttc.light", name);
+  applyLight();
+}
+// The lighting button shows the current preset; the menu marks it.
+function markLight(name) {
+  const b = document.querySelector(`.tmenu-list [data-light="${name}"]`);
+  if (!b) return;
+  $("#light-cur").innerHTML = b.querySelector("svg").outerHTML + `<span class="lbl">${esc(LIGHTS[name].label)}</span>`;
+  document.querySelectorAll(".tmenu-list [data-light]").forEach((x) => {
+    x.classList.toggle("on", x === b);
+    x.setAttribute("aria-checked", String(x === b));
+  });
+}
+document.querySelectorAll("[data-light]").forEach((b) => b.addEventListener("click", () => { setLight(b.dataset.light); $("#lightsel").open = false; }));
+markLight(opts.light);
 $("#t-rotate").onclick = () => { opts.pan = false; applyOpts(); };
 
 /* Nav pad: each arrow applies a small step per frame while held. */
@@ -712,6 +732,7 @@ const compact = (v) => {
 // hideZero: the base schema carries every shape's fields; unused ones are 0.
 const params = (o, hideZero) => Object.entries(o || {}).filter(([k, v]) => !["type", "id"].includes(k) && v != null && v !== "" && !(hideZero && (v === 0 || (typeof v === "object" && Object.values(v).every((x) => x === 0)))) && !(Array.isArray(v) && !v.length));
 const kv = (o, hideZero) => `<dl class="kv">${params(o, hideZero).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(compact(v))}</dd>`).join("")}</dl>`;
+const dfmList = (w) => (w?.length ? `<h4>Manufacturability warnings</h4><ul class="list">${w.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "");
 const codeBlock = (src, name) => `<pre class="code">${highlightPy(src)}</pre><div class="tools"><button class="link" data-copy>Copy</button>${name ? `<a class="link" href="${esc(name)}" download>Download</a>` : ""}</div>`;
 const errList = (errs) => `<ul class="errs">${errs.map((e) => `<li>${e.path ? `<code>${esc(e.path)}</code> ` : ""}${esc(e.message)}${e.hint ? `<div class="why">Why: ${esc(e.hint)}</div>` : ""}</li>`).join("")}</ul>`;
 
@@ -779,8 +800,10 @@ function describe(node, d, run) {
       if (!d.ok) return ["err", d.failed_step ? `Step ${d.failed_step} failed` : "Build or verification failed", errList(d.errors) + tree, true];
       const m = d.metrics;
       const body = tree + `<h4>Measured</h4><dl class="kv"><dt>bbox</dt><dd>${m.bbox_mm.map((v) => fmt(v)).join(" × ")} mm</dd><dt>volume</dt><dd>${num(m.volume_mm3)} mm³</dd><dt>solids</dt><dd>${m.n_solids}</dd><dt>valid</dt><dd>${m.is_valid ? "yes" : "no"}</dd></dl>`
+        + dfmList(d.warnings)
         + (d.source ? `<h4>Design file</h4>${codeBlock(d.source, d.files.design)}` : "");
-      return ["ok", `Valid solid · ${num(m.volume_mm3)} mm³`, body, false];
+      const nw = d.warnings?.length;
+      return ["ok", `Valid solid · ${num(m.volume_mm3)} mm³${nw ? ` · ${nw} manufacturability warning${nw > 1 ? "s" : ""}` : ""}`, body, false];
     }
     case "advise":
       if (!d.advice) return ["warn", "No explanation available", `<span class="muted">See the errors above.</span>`, false];
@@ -798,7 +821,7 @@ const save = () => localStorage.setItem(STORE, JSON.stringify(runs.slice(0, 25))
 function resetPipeline(run) {
   $("#steps").innerHTML = "";
   $("#outcome").innerHTML = "";
-  $("#run-title").textContent = run ? run.prompt : "No run yet";
+  $("#run-title").innerHTML = run ? promptHtml(run.prompt) : "No run yet";
   $("#run-title").classList.toggle("muted", !run);
   $("#route-badge").classList.add("hidden");
   $("#timer").textContent = "";
@@ -867,9 +890,11 @@ async function finish(ev, run, live) {
     const r = run.result, m = r.metrics;
     const adj = specChanges(run.firstSpec, run.lastSpec?.spec);
     out.innerHTML = `<div class="outcome ok"><h3>Part ready</h3><p>Built a valid solid and checked it against the spec. Download it with the download button at the top right of the viewer. To change it, type what to change in the prompt box on the left.</p>
-      ${adj.length ? `<div class="adjusted"><h4>Adjusted from your request so it would build</h4><ul class="list">${adj.map(([p, a, b]) => `<li><code>${esc(p)}</code> ${esc(compact(a))} → <b>${esc(compact(b))}</b></li>`).join("")}</ul><p class="small">Not what you wanted? Retry, or describe the change differently.</p></div>` : ""}</div>`;
+      ${adj.length ? `<div class="adjusted"><h4>Adjusted from your request so it would build</h4><ul class="list">${adj.map(([p, a, b]) => `<li><code>${esc(p)}</code> ${esc(compact(a))} → <b>${esc(compact(b))}</b></li>`).join("")}</ul><p class="small">Not what you wanted? Retry, or describe the change differently.</p></div>` : ""}
+      ${r.warnings?.length ? `<div class="adjusted">${dfmList(r.warnings)}<p class="small">The part built and matches the spec; these are advisory. Ask for a thicker wall or more edge distance to clear them.</p></div>` : ""}</div>`;
     $("#dims").innerHTML = ["X", "Y", "Z"].map((a, i) => `<span>${a} <b>${fmt(m.bbox_mm[i])}</b></span>`).join("") + `<span>V <b>${num(m.volume_mm3)}</b> mm³</span>`;
     $("#dl-step").href = r.files.step; $("#dl-stl").href = r.files.stl; $("#dl-py").href = r.files.design;
+    $("#dl-svg").hidden = !r.files.drawing; if (r.files.drawing) $("#dl-svg").href = r.files.drawing;
     try {
       await loadModel(r.files);
       ["#toolbar", "#dims", "#downloads", "#navpad"].forEach((s) => $(s).classList.remove("hidden"));
@@ -1011,7 +1036,7 @@ const rootOf = (r) => r.root || r.id;
 function renderComposer() {
   const thread = current ? runs.filter((r) => rootOf(r) === rootOf(current)).sort((a, b) => a.ts - b.ts) : [];
   const ol = $("#thread");
-  ol.innerHTML = thread.map((r, i) => `<li><button type="button" class="bubble${r === current ? " active" : ""}" data-run="${r.id}" title="Open this version"><span class="dot ${r.status}"></span><span class="txt">${r.face ? `<span class="on-face" title="${esc(r.face.desc)}">${esc(r.face.label)}</span>` : ""}${esc(r.prompt)}</span><span class="v">v${i + 1}</span></button><button type="button" class="rerun" data-rerun="${r.id}" title="Retry this prompt (adds a new version)" aria-label="Retry v${i + 1}">↻</button><button type="button" class="rerun del" data-del="${r.id}" title="Delete this version" aria-label="Delete v${i + 1}">✕</button></li>`).join("");
+  ol.innerHTML = thread.map((r, i) => `<li><button type="button" class="bubble${r === current ? " active" : ""}" data-run="${r.id}" title="Open this version"><span class="dot ${r.status}"></span><span class="txt">${r.face ? `<span class="on-face" title="${esc(r.face.desc)}">${esc(r.face.label)}</span>` : ""}${promptHtml(r.prompt)}</span><span class="v">v${i + 1}</span></button><button type="button" class="rerun" data-rerun="${r.id}" title="Retry this prompt (adds a new version)" aria-label="Retry v${i + 1}">↻</button><button type="button" class="rerun del" data-del="${r.id}" title="Delete this version" aria-label="Delete v${i + 1}">✕</button></li>`).join("");
   ol.classList.toggle("hidden", !thread.length);
   ol.querySelector(".active")?.scrollIntoView({ block: "nearest" });
   const refining = !!(current?.built || current?.base);
@@ -1111,7 +1136,7 @@ $("#clear-history").onclick = () => {
 document.addEventListener("click", (e) => {
   const dl = $("#downloads");
   if (dl.open && (!dl.contains(e.target) || e.target.closest(".dl-menu a"))) dl.open = false;
-  if ($("#viewsel").open && !$("#viewsel").contains(e.target)) $("#viewsel").open = false;
+  for (const m of ["#viewsel", "#lightsel"]) if ($(m).open && !$(m).contains(e.target)) $(m).open = false;
   if ($("#modelpick").open && !$("#modelpick").contains(e.target)) $("#modelpick").open = false;
   const t = e.target.closest("button, a");
   if (!t) return;
@@ -1146,6 +1171,10 @@ document.addEventListener("submit", (e) => {
   const v = e.target.querySelector("input").value.trim();
   if (v) answer(e.target.closest(".q"), v);
 });
+// Prompt text as HTML, with each folded-in "(Clarification: … Answer: …)" (see answer()) styled apart.
+const promptHtml = (text) => esc(text).replace(/\s*\(Clarification: ([\s\S]*?) Answer: ([\s\S]*?)\)(?=\s*(?:\n|$))/g,
+  ' <span class="clar"><span class="k">Clarification</span> <span class="q">$1</span> <span class="k ans">Answer</span> <span class="a">$2</span></span>');
+
 // The graph reads only the latest prompt, so a clarification answer is folded into it.
 function answer(qEl, text) {
   const q = $("#outcome")._questions?.[+qEl.dataset.q];
@@ -1182,7 +1211,7 @@ document.addEventListener("keydown", (e) => {
   }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === "Escape" && $("#modelpick").open) { $("#modelpick").open = false; $("#modelpick summary").focus(); return; }
-  if (e.key === "Escape" && $("#viewsel").open) { $("#viewsel").open = false; $("#viewsel summary").focus(); return; }
+  for (const m of ["#viewsel", "#lightsel"]) if (e.key === "Escape" && $(m).open) { $(m).open = false; $(`${m} summary`).focus(); return; }
   if (e.key === "Escape" && $("#downloads").open) { $("#downloads").open = false; $("#downloads summary").focus(); return; }
   const k = e.key.toLowerCase();
   const views = { i: "iso", t: "top", f: "front", r: "right" };
@@ -1191,7 +1220,7 @@ document.addEventListener("keydown", (e) => {
   else if (k === "w") $("#t-wire").click();
   else if (k === "g") $("#t-grid").click();
   else if (k === "h") $("#t-inspect").click();
-  else if (k === "l") { const ks = Object.keys(LIGHTS); $("#t-light").value = ks[(ks.indexOf(opts.light) + 1) % ks.length]; $("#t-light").dispatchEvent(new Event("change")); }
+  else if (k === "l") { const ks = Object.keys(LIGHTS); setLight(ks[(ks.indexOf(opts.light) + 1) % ks.length]); }
   else if (k === "p") { opts.pan = !opts.pan; applyOpts(); }
   else if (k === "n" && model) $("#nav-toggle").click();
   else if (k.startsWith("arrow")) { e.preventDefault(); nudge(k.slice(5), e.shiftKey ? !opts.pan : opts.pan, 2); } // Shift = other mode

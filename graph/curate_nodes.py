@@ -9,7 +9,7 @@ from pydantic import ValidationError
 
 from graph.nodes.compiler import CADCompileError, emit_design
 from graph.nodes.diagnose import explain
-from graph.nodes.executor import run_design, verify_metrics
+from graph.nodes.executor import dfm_warnings, run_design, verify_metrics
 from graph.nodes.partspec import Advice, BuildPlan, PartSpec
 from graph.nodes.steps import merge_steps, render_steps, steps_from_code
 from graph.state import GraphState
@@ -166,6 +166,7 @@ def make_compile_export_node(out_dir: str):
 
         new_state["compile_failed"] = False
         new_state["metrics"] = metrics
+        new_state["dfm_warnings"] = dfm_warnings(metrics)
         for key in ("design_path", "step_path", "stl_path"):
             new_state[key] = metrics[key]
         return new_state

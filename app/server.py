@@ -78,7 +78,8 @@ def _step_payload(node: str, out: dict, run_id: str) -> dict:
             "ok": True, **trace,
             "metrics": {k: m.get(k) for k in ("bbox_mm", "volume_mm3", "n_solids", "is_valid")},
             "source": Path(design).read_text() if design else None,
-            "files": {k: _file_url(run_id, m.get(f"{k}_path")) for k in ("stl", "step", "design", "faces")},
+            "warnings": out.get("dfm_warnings") or [],
+            "files": {k: _file_url(run_id, m.get(f"{k}_path")) for k in ("stl", "step", "design", "faces", "drawing")},
         }
     return {}
 

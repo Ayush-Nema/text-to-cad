@@ -85,34 +85,46 @@
       <p>Each step of the pipeline shows up on the right while it runs.</p>
     </div>
     <div class="viewer-busy hidden" id="viewer-busy"><span class="spinner"></span><span id="busy-text">Working…</span></div>
-    <div class="toolbar hidden" id="toolbar">
-      <details class="viewsel" id="viewsel">
-        <summary title="Camera view (I / T / F / R)" aria-label="Camera view"><span id="view-cur"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></svg><span>Isometric</span></span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></summary>
-        <div class="view-menu" role="menu">
-        <button type="button" data-view="iso" role="menuitem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></svg><span>Isometric</span><kbd>I</kbd></button>
-        <button type="button" data-view="top" role="menuitem"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="f" d="M12 3l8 4.5-8 4.5-8-4.5z"/><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></svg><span>Top</span><kbd>T</kbd></button>
-        <button type="button" data-view="front" role="menuitem"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="f" d="M4 7.5l8 4.5v9l-8-4.5z"/><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></svg><span>Front</span><kbd>F</kbd></button>
-        <button type="button" data-view="right" role="menuitem"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="f" d="M20 7.5l-8 4.5v9l8-4.5z"/><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></svg><span>Right</span><kbd>R</kbd></button>
+    <div class="toolbar hidden" id="toolbar" role="toolbar" aria-label="Viewer controls">
+      <div class="tgroup" role="group" aria-labelledby="cap-view">
+        <span class="tcap" id="cap-view">View</span>
+        <details class="tmenu" id="viewsel">
+          <summary title="Camera view (I / T / F / R)" aria-label="Camera view"><span id="view-cur"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></svg><span>Isometric</span></span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></summary>
+          <div class="tmenu-list" role="menu">
+          <button type="button" data-view="iso" role="menuitem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></svg><span>Isometric</span><kbd>I</kbd></button>
+          <button type="button" data-view="top" role="menuitem"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="f" d="M12 3l8 4.5-8 4.5-8-4.5z"/><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></svg><span>Top</span><kbd>T</kbd></button>
+          <button type="button" data-view="front" role="menuitem"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="f" d="M4 7.5l8 4.5v9l-8-4.5z"/><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></svg><span>Front</span><kbd>F</kbd></button>
+          <button type="button" data-view="right" role="menuitem"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="f" d="M20 7.5l-8 4.5v9l8-4.5z"/><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></svg><span>Right</span><kbd>R</kbd></button>
+          </div>
+        </details>
+      </div>
+      <div class="tgroup" role="group" aria-labelledby="cap-display">
+        <span class="tcap" id="cap-display">Display</span>
+        <div class="tseg">
+          <button type="button" id="t-edges" class="on" aria-pressed="true" title="Show the part's edges (E)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></svg><span class="lbl">Edges</span></button>
+          <button type="button" id="t-wire" aria-pressed="false" title="Wireframe: see through the part (W)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/><path class="d" d="M12 3v9M4 16.5l8-4.5 8 4.5"/></svg><span class="lbl">Wire</span></button>
+          <button type="button" id="t-grid" class="on" aria-pressed="true" title="Ground grid (G)"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></svg><span class="lbl">Grid</span></button>
         </div>
-      </details>
-      <span class="sep"></span>
-      <button id="t-edges" class="on" title="Edges (E)">Edges</button>
-      <button id="t-wire" title="Wireframe (W)">Wire</button>
-      <button id="t-grid" class="on" title="Grid (G)">Grid</button>
-      <button id="t-inspect" title="Inspect faces on hover (H)" aria-pressed="true" disabled>Inspect</button>
-      <label class="tsel" title="Lighting (L cycles)">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
-        <span class="sr-only">Lighting</span>
-        <select id="t-light">
-          <option value="studio">Studio</option>
-          <option value="soft">Soft</option>
-          <option value="dramatic">Dramatic</option>
-          <option value="sunset">Sunset</option>
-          <option value="metal">Metal</option>
-          <option value="clay">Clay</option>
-          <option value="technical">Technical</option>
-        </select>
-      </label>
+      </div>
+      <div class="tgroup" role="group" aria-labelledby="cap-inspect">
+        <span class="tcap" id="cap-inspect">Inspect</span>
+        <button type="button" id="t-inspect" class="tbtn" title="Inspect faces on hover (H)" aria-pressed="true" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="1.5"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg><span class="lbl">Faces</span></button>
+      </div>
+      <div class="tgroup" role="group" aria-labelledby="cap-light">
+        <span class="tcap" id="cap-light">Lighting</span>
+        <details class="tmenu" id="lightsel">
+          <summary title="Lighting (L cycles)" aria-label="Lighting preset"><span id="light-cur"></span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></summary>
+          <div class="tmenu-list" role="menu">
+          <button type="button" data-light="studio" role="menuitemradio" aria-checked="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg><span>Studio<small>Neutral, crisp shadows</small></span></button>
+          <button type="button" data-light="soft" role="menuitemradio" aria-checked="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18h10a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.3 9.2 4.4 4.4 0 0 0 7 18z"/></svg><span>Soft<small>Even light, faint shadows</small></span></button>
+          <button type="button" data-light="dramatic" role="menuitemradio" aria-checked="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path class="f" d="M12 4a8 8 0 0 1 0 16z"/></svg><span>Dramatic<small>Hard key light, deep shade</small></span></button>
+          <button type="button" data-light="sunset" role="menuitemradio" aria-checked="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18h18M6 18a6 6 0 0 1 12 0M12 5v3M5.6 9.6l1.5 1.5M18.4 9.6l-1.5 1.5M8 21h8"/></svg><span>Sunset<small>Warm, low-angle light</small></span></button>
+          <button type="button" data-light="metal" role="menuitemradio" aria-checked="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10l4 5-9 11L3 9zM3 9h18M10 4l-1 5 3 11 3-11-1-5"/></svg><span>Metal<small>Shiny machined finish</small></span></button>
+          <button type="button" data-light="clay" role="menuitemradio" aria-checked="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M4.5 13.5c3 2.5 12 2.5 15 0"/></svg><span>Clay<small>Matte terracotta model</small></span></button>
+          <button type="button" data-light="technical" role="menuitemradio" aria-checked="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17L17 3l4 4L7 21zM7 13l2 2M10 10l2 2M13 7l2 2"/></svg><span>Technical<small>Flat light, bold edges</small></span></button>
+          </div>
+        </details>
+      </div>
     </div>
     <div class="dims hidden" id="dims"></div>
     <div class="face-card hidden" id="face-card" role="status" aria-live="polite"></div>
@@ -146,6 +158,7 @@
         <a id="dl-step" download><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></svg><span>STEP<small>CAD solid</small></span></a>
         <a id="dl-stl" download><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3L3 19h18zM12 3l-3 16M12 3l3 16"/></svg><span>STL<small>Mesh for printing</small></span></a>
         <a id="dl-py" download><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/></svg><span>.py<small>CadQuery source</small></span></a>
+        <a id="dl-svg" download hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM4 16h16M14 16v4M7 7h5v5H7z"/></svg><span>Drawing<small>Dimensioned sheet (SVG)</small></span></a>
       </div>
     </details>
   </section>
