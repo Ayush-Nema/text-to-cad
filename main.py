@@ -84,6 +84,14 @@ def main() -> None:
         print("\n=== Could not build a valid part (repair budget used up) ===")
         for err in errors:
             print(f"  - {err['path']}: {err['message']}")
+            if err.get("hint"):
+                print(f"    why: {err['hint']}")
+    advice = result.get("advice")
+    if advice:
+        print("\n=== What went wrong ===")
+        print(advice["summary"])
+        for s in advice.get("suggestions") or []:
+            print(f"  try: {s['prompt']}")
 
     print("\n=== Output ===")
     print("Design:", result.get("design_path"))

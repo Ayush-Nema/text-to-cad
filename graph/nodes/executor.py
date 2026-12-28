@@ -11,6 +11,7 @@ import ast
 import json
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -121,4 +122,31 @@ def verify_metrics(metrics: Dict[str, Any], spec: Dict[str, Any]) -> List[str]:
         problems.append(f"volume {vol:.1f} mm^3 is below the expected minimum {vmin * scale ** 3:.1f}")
     if vmax is not None and vol > vmax * scale ** 3:
         problems.append(f"volume {vol:.1f} mm^3 is above the expected maximum {vmax * scale ** 3:.1f}")
+    problems += _check_holes(metrics.get("holes"), checks.get("holes") or [], scale)
+    return problems
+
+
+def _hole_kind(through: bool) -> str:
+    return "through" if through else "blind (not through)"
+
+
+def _check_holes(measured: Any, expected: List[Dict[str, Any]], scale: float) -> List[str]:
+    """Each requested hole group must be on the solid: same diameter, same through/blind, same count.
+    Extra holes are allowed (a counterbore also measures as a wider blind hole)."""
+    if not expected:
+        return []
+    if not isinstance(measured, list):
+        return [f"could not measure the holes of the built shape ({(measured or {}).get('error', 'no data')})"]
+    want: Counter = Counter()
+    for h in expected:
+        want[(float(h["diameter"]) * scale, bool(h.get("through", True)))] += int(h.get("count", 1))
+    found_all = ", ".join(f"{n}x {d:g} mm {_hole_kind(t)}" for (d, t), n in
+                          sorted(Counter((h["diameter"], h["through"]) for h in measured).items())) or "none"
+    problems = []
+    for (d, through), n in sorted(want.items()):
+        tol = max(0.05, 0.01 * d)
+        got = sum(1 for h in measured if abs(h["diameter"] - d) <= tol and h["through"] == through)
+        if got != n:
+            problems.append(f"expected {n} {_hole_kind(through)} hole(s) of {d:g} mm diameter, found {got} "
+                            f"(holes on the built part: {found_all})")
     return problems

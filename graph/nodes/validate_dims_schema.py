@@ -239,10 +239,15 @@ def make_validate_partspec_node():
                     depth = float(f.get("depth", 0))
                     if depth <= 0:
                         _add_err(errs, f"{path_base}.depth", f"{prefix}: blind_hole depth must be > 0")
-                    # if drilling from top/bottom of box/cyl, depth should not exceed thickness/height
-                    if 0 < bz < depth:
+                    # Material thickness along the drilling axis of the chosen face. A blind hole
+                    # as deep as that (or deeper) comes out the far side: it is a through hole.
+                    axis = str(f.get("on_face") or "+Z")[-1].lower()
+                    thick = {"x": bx, "y": by, "z": bz}.get(axis, bz)
+                    if 0 < thick <= depth:
                         _add_err(errs, f"{path_base}.depth",
-                                 f"{prefix}: depth ({depth}) exceeds part thickness/height ({bz})")
+                                 f"{prefix}: blind_hole depth ({depth}) reaches the full part thickness ({thick}) "
+                                 f"along {f.get('on_face') or '+Z'}, which makes it a through hole. A blind hole "
+                                 f"needs depth < {thick}; use through_hole if it should go all the way.")
 
                 if ftype == "counterbore":
                     cb_d = float(f.get("cbore_diameter", 0))

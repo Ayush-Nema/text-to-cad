@@ -7,12 +7,13 @@ from typing import Any, List, Optional, Tuple
 from pydantic import ValidationError
 
 from graph.nodes.compiler import CADCompileError, emit_design, with_main_block
+from graph.nodes.diagnose import explain
 from graph.nodes.executor import run_design, verify_metrics
-from graph.nodes.partspec import DesignCode, PartSpec
+from graph.nodes.partspec import Advice, DesignCode, PartSpec
 from graph.state import GraphState
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage, AIMessage
-from prompts import codegen_prompt, partspec_prompt, partspec_repair_prompt
+from prompts import advise_prompt, codegen_prompt, partspec_prompt, partspec_repair_prompt
 
 SPEC_RETRIES = 5
 
@@ -71,10 +72,18 @@ def make_generate_partspec_node(llm: BaseChatModel):
 
     def _node(state: GraphState) -> GraphState:
         # Keep LLM input small & stable for determinism
-        llm_messages = [
-            ("system", partspec_prompt.PARTSPEC_SYSTEM_PROMPT),
-            ("human", latest_human_text(state.get("messages", []))),
-        ]
+        request = latest_human_text(state.get("messages", []))
+        base = state.get("base_spec")
+        if base:  # refinement: edit the built part instead of starting over
+            llm_messages = [
+                ("system", partspec_prompt.PARTSPEC_SYSTEM_PROMPT + partspec_prompt.PARTSPEC_REFINE_RULES),
+                ("human", json.dumps({"current_parts_spec": base, "change_request": request}, sort_keys=True)),
+            ]
+        else:
+            llm_messages = [
+                ("system", partspec_prompt.PARTSPEC_SYSTEM_PROMPT),
+                ("human", request),
+            ]
         result, last_error = _invoke_spec(structured_llm, llm_messages)
 
         if result is None:
@@ -129,7 +138,8 @@ def make_compile_export_node(out_dir: str):
         if problems:
             # Replace (not append) so the repair node sees only the latest failure.
             new_state["validation_errors"] = [
-                {"path": "compile", "message": msg, "severity": "error"} for msg in problems
+                {"path": "compile", "message": msg, "severity": "error", **({"hint": h} if (h := explain(msg, spec)) else {})}
+                for msg in problems
             ]
             new_state["is_valid"] = False
             new_state["compile_failed"] = True
@@ -142,6 +152,17 @@ def make_compile_export_node(out_dir: str):
         return new_state
 
     return _node
+
+
+def _spec_source(spec: dict) -> Optional[str]:
+    """build() source of a spec-route part, so a refinement that moves it to the general
+    route edits code that already has every feature instead of re-deriving them from notes."""
+    if spec.get("general_geometry"):
+        return None
+    try:
+        return emit_design(spec).split('\nif __name__ == "__main__":')[0].rstrip()
+    except CADCompileError:
+        return None
 
 
 def make_codegen_node(llm: BaseChatModel):
@@ -160,7 +181,12 @@ def make_codegen_node(llm: BaseChatModel):
         }
         if previous:
             payload["previous_code"] = previous
-            payload["errors"] = [e["message"] for e in state.get("validation_errors") or []]
+            payload["errors"] = [e["message"] + (f" ({e['hint']})" if e.get("hint") else "")
+                                 for e in state.get("validation_errors") or []]
+        elif state.get("base_spec"):  # refinement: modify the code of the part being changed
+            base_code = state.get("base_code") or _spec_source(state["base_spec"])
+            if base_code:
+                payload["base_code"] = base_code
         llm_messages = [
             ("system", codegen_prompt.CODEGEN_SYSTEM_PROMPT),
             ("human", json.dumps(payload, sort_keys=True)),
@@ -207,5 +233,32 @@ def make_repair_partspec_node(llm: BaseChatModel):
         new_state = _spec_state(state, repaired) if repaired is not None else dict(state)
         new_state["repair_attempts"] = int(state.get("repair_attempts", 0)) + 1
         return new_state
+
+    return _node
+
+
+def make_advise_node(llm: BaseChatModel):
+    """Runs once when the graph gives up: turns the last errors into a plain explanation and a few
+    prompts likely to succeed. Never fails the run: without advice the UI shows the raw errors."""
+    structured_llm = _structured_llm(llm, Advice)
+
+    def _node(state: GraphState) -> GraphState:
+        spec = state.get("parts_spec") or {}
+        payload = {
+            "user_request": latest_human_text(state.get("messages", [])),
+            "is_change_to_existing_part": bool(state.get("base_spec")),
+            "part_spec": spec or None,
+            "errors": [{k: e[k] for k in ("message", "hint") if e.get(k)}
+                       for e in state.get("validation_errors") or [] if e.get("severity", "error") == "error"],
+            "unsupported_aspects": state.get("unsupported_aspects") or [],
+        }
+        try:
+            advice = structured_llm.invoke([
+                ("system", advise_prompt.ADVISE_SYSTEM_PROMPT),
+                ("human", json.dumps(payload, sort_keys=True, default=str)),
+            ])
+        except Exception:  # noqa: BLE001 - advice is optional; a failed call must not hide the real errors
+            return {}
+        return {"advice": advice.model_dump()}
 
     return _node

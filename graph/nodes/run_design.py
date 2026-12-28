@@ -73,6 +73,58 @@ def export_faces(shape: cq.Shape, path: Path) -> None:
                                separators=(",", ":")))
 
 
+def measure_holes(shape: cq.Shape) -> list:
+    """Every round hole in the solid: [{"diameter": mm, "through": bool}]. A hole is a full-circle,
+    concave cylindrical surface (one or more faces on the same axis and radius). It is through when
+    the material is open just past both of its ends (probed near its wall, so a counterbore's wide
+    part, which ends on a shoulder, reads as blind while its narrow bore reads as through)."""
+    import math
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepClass3d import BRepClass3d_SolidClassifier
+    from OCP.GeomAbs import GeomAbs_Cylinder
+    from OCP.gp import gp_Pnt
+    from OCP.TopAbs import TopAbs_OUT
+
+    groups: dict = {}
+    for f in shape.Faces():
+        s = BRepAdaptor_Surface(f.wrapped)
+        if s.GetType() != GeomAbs_Cylinder:
+            continue
+        cyl = s.Cylinder()
+        r = cyl.Radius()
+        d = cq.Vector(cyl.Axis().Direction())
+        if next(c for c in (d.x, d.y, d.z) if abs(c) > 1e-9) < 0:
+            d = -d  # one sign per axis, so faces of the same hole group together
+        o = cq.Vector(cyl.Axis().Location())
+        o = o - d * o.dot(d)  # axis line's point closest to the origin
+        u0, u1 = s.FirstUParameter(), s.LastUParameter()
+        v0, v1 = s.FirstVParameter(), s.LastVParameter()
+        p = s.Value((u0 + u1) / 2, (v0 + v1) / 2)
+        p = cq.Vector(p.X(), p.Y(), p.Z())
+        radial = p - o - d * (p - o).dot(d)
+        if f.normalAt(p).dot(radial) >= 0:
+            continue  # convex: an outer surface or a boss, not a hole
+        key = (round(r, 3), *(round(c, 3) for c in (d.x, d.y, d.z)), *(round(c, 2) for c in (o.x, o.y, o.z)))
+        g = groups.setdefault(key, {"r": r, "d": d, "o": o, "sweep": 0.0, "t": [], "radial": radial.normalized()})
+        g["sweep"] += u1 - u0
+        g["t"] += [(cq.Vector(v.toTuple()) - o).dot(d) for v in f.Vertices()]
+
+    def outside(pt: cq.Vector) -> bool:
+        c = BRepClass3d_SolidClassifier(shape.wrapped, gp_Pnt(pt.x, pt.y, pt.z), 1e-6)
+        return c.State() == TopAbs_OUT
+
+    holes = []
+    for g in groups.values():
+        if g["sweep"] < 2 * math.pi - 1e-3 or not g["t"]:
+            continue  # partial arc: a fillet or a sector cut, not a hole
+        eps = max(0.05, 0.01 * g["r"])
+        near_wall = g["o"] + g["radial"] * (0.95 * g["r"])
+        ends = (min(g["t"]) - eps, max(g["t"]) + eps)
+        through = all(outside(near_wall + g["d"] * t) for t in ends)
+        holes.append({"diameter": round(2 * g["r"], 4), "through": through})
+    return sorted(holes, key=lambda h: (h["diameter"], h["through"]))
+
+
 def main(design: Path, out_dir: Path, part_name: str) -> dict:
     try:
         # run_name != "__main__", so the design file's own export block doesn't run.
@@ -88,8 +140,13 @@ def main(design: Path, out_dir: Path, part_name: str) -> dict:
             export_faces(shape, faces)
         except Exception:  # noqa: BLE001 - optional viewer data; never fail a good build over it
             faces = None
+        try:
+            holes = measure_holes(shape)
+        except Exception as e:  # noqa: BLE001 - reported, so a hole check never passes silently
+            holes = {"error": f"{type(e).__name__}: {e}"}
         bb = shape.BoundingBox()
         return {
+            "holes": holes,
             "faces_path": str(faces) if faces else None,
             "ok": True,
             "step_path": str(step),

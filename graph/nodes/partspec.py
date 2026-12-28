@@ -203,6 +203,14 @@ FeatureSpec = Union[
 ]
 
 
+class HoleCheck(BaseModel):
+    """Round holes the request asks for: `count` holes of `diameter` (spec units).
+    through=false for blind / partial / 'N mm deep' holes."""
+    diameter: float
+    count: int = 1
+    through: bool = True
+
+
 class Checks(BaseModel):
     """What the finished part must measure, taken from the user's request. The
     executor verifies the built solid against these (deterministic oracle)."""
@@ -211,6 +219,8 @@ class Checks(BaseModel):
     # Expected solid volume in spec units^3, when the request pins it down.
     volume_min: Optional[float] = None
     volume_max: Optional[float] = None
+    # Every round hole the request names, checked against the holes measured on the built solid.
+    holes: List[HoleCheck] = Field(default_factory=list)
 
 
 # ---- PartSpec ----
@@ -242,6 +252,18 @@ class PartSpec(BaseModel):
     general_geometry: bool = False
     design_notes: str = ""
     checks: Checks = Field(default_factory=Checks)
+
+
+class Suggestion(BaseModel):
+    label: str = Field(description="2-5 words naming the change, e.g. 'Smaller fillets'")
+    prompt: str = Field(description="The complete prompt the user can send as is")
+
+
+class Advice(BaseModel):
+    """Structured output of the failure advisor: what went wrong and what to send next."""
+    summary: str = Field(description="One or two plain sentences: what went wrong, for a non-CAD user")
+    causes: List[str] = Field(default_factory=list, description="The likely causes, one short sentence each")
+    suggestions: List[Suggestion] = Field(default_factory=list, description="2-3 prompts likely to succeed")
 
 
 class DesignCode(BaseModel):

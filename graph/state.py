@@ -8,6 +8,10 @@ from langchain_core.messages import BaseMessage
 class GraphState(TypedDict, total=False):
     messages: List[BaseMessage]
 
+    # refinement: the previously built part the latest message asks to change
+    base_spec: Dict[str, Any]
+    base_code: str
+
     # output of spec node
     parts_spec: Dict[str, Any]
 
@@ -36,3 +40,6 @@ class GraphState(TypedDict, total=False):
     # generation failure). main.py prints these uniformly.
     unsupported_aspects: List[str]
     suggested_alternatives: List[str]
+
+    # failure advisor: plain explanation + prompts to try next (see make_advise_node)
+    advice: Dict[str, Any]
