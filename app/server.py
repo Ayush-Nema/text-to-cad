@@ -15,6 +15,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from langchain_core.callbacks import UsageMetadataCallbackHandler
 from langchain_core.messages import HumanMessage
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field
@@ -97,29 +98,40 @@ def _run_graph(req: GenerateRequest, run_id: str, emit) -> None:
     """Runs in a worker thread (the graph and LLM calls are blocking)."""
     out_dir = RUNS / run_id
     graph = build_graph(llm=ChatOpenAI(model=req.model, seed=req.seed), out_dir=str(out_dir))
-    started: dict[str, float] = {}
+    started: dict[str, tuple[float, dict]] = {}
     final: dict = {}
+    usage = UsageMetadataCallbackHandler()  # sums token usage over every LLM call in the run
+    t0 = time.monotonic()
+
+    def tokens() -> dict:
+        u = list(usage.usage_metadata.values())
+        return {"in": sum(x.get("input_tokens", 0) for x in u), "out": sum(x.get("output_tokens", 0) for x in u)}
+
+    def run_stats() -> dict:  # whole request: wall time and tokens, LLM calls included
+        return {"elapsed_ms": int((time.monotonic() - t0) * 1000), "usage": tokens()}
+
     try:
-        for ev in graph.stream(_initial_state(req), stream_mode="tasks"):
+        for ev in graph.stream(_initial_state(req), stream_mode="tasks", config={"callbacks": [usage]}):
             if "result" not in ev:  # task start
-                started[ev["id"]] = time.monotonic()
+                started[ev["id"]] = (time.monotonic(), tokens())
                 emit({"type": "step_start", "id": ev["id"], "node": ev["name"]})
                 continue
-            ms = int((time.monotonic() - started.pop(ev["id"], time.monotonic())) * 1000)
+            t_start, tok0 = started.pop(ev["id"], (time.monotonic(), tokens()))
+            tok1 = tokens()  # steps run one at a time, so the difference is this step's usage
+            step = {"type": "step_end", "id": ev["id"], "node": ev["name"], "ms": int((time.monotonic() - t_start) * 1000),
+                    "tokens": {"in": tok1["in"] - tok0["in"], "out": tok1["out"] - tok0["out"]}}
             if ev.get("error"):
-                emit({"type": "step_end", "id": ev["id"], "node": ev["name"], "ms": ms,
-                      "error": str(ev["error"])})
+                emit({**step, "error": str(ev["error"])})
                 continue
             out = ev["result"] or {}
             final.update(out)
-            emit({"type": "step_end", "id": ev["id"], "node": ev["name"], "ms": ms,
-                  "data": _step_payload(ev["name"], out, run_id)})
-        emit({"type": "done", "ok": bool(final.get("stl_path")),
+            emit({**step, "data": _step_payload(ev["name"], out, run_id)})
+        emit({"type": "done", **run_stats(), "ok": bool(final.get("stl_path")),
               "needs_clarification": bool(final.get("needs_clarification")),
               "spec": final.get("parts_spec"), "code": final.get("design_code"),
               "steps": final.get("build_steps") if (final.get("parts_spec") or {}).get("general_geometry") else None})
     except Exception as e:  # noqa: BLE001 - surface any failure (bad API key, network) to the UI
-        emit({"type": "error", "message": f"{type(e).__name__}: {e}"})
+        emit({"type": "error", **run_stats(), "message": f"{type(e).__name__}: {e}"})
 
 
 @app.post("/api/generate")

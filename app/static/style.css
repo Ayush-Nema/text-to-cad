@@ -358,3 +358,22 @@ pre.code { margin: 0; max-height: 340px; overflow: auto; background: var(--bg); 
 .cost { display: inline-flex; gap: 1px; font: 600 11px var(--mono); letter-spacing: -.02em; }
 .cost i { font-style: normal; color: #3a414d; } .cost i.on { color: #e6c07b; }
 .ms-foot { margin: 4px 4px 2px; padding: 8px 6px 4px; border-top: 1px solid var(--line); font-size: 11px; color: var(--muted); line-height: 1.45; }
+
+/* Time + tokens for a request */
+.meta-pill { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--line); font: 11px var(--mono); color: #c9cfd8; white-space: nowrap; }
+.meta-pill svg { width: 12px; height: 12px; fill: none; stroke: var(--muted); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.meta-pill .sep { color: var(--muted); margin: 0 4px; }
+.meta-pill:has(> span:empty) { display: none; }
+.step-head .ms { display: inline-flex; align-items: center; gap: 6px; }
+.step-head .ms .tok { padding: 0 6px; border-radius: 999px; background: #5b8cff14; color: #9db5ff; font-size: 10.5px; line-height: 17px; }
+.usage-strip { display: grid; grid-template-columns: repeat(3, 1fr); margin-top: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); overflow: hidden; }
+.usage-strip .stat { padding: 10px 12px; min-width: 0; }
+.usage-strip .stat + .stat { border-left: 1px solid var(--line); }
+.usage-strip .k { font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 600; }
+.usage-strip .v { margin-top: 2px; font: 600 17px var(--mono); color: var(--text); letter-spacing: -.01em; }
+.usage-strip .v small { font-size: 12px; color: var(--muted); margin-left: 1px; }
+.usage-strip .sub { margin-top: 4px; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.usage-strip .bar { display: block; height: 4px; border-radius: 2px; background: #e6c07b; overflow: hidden; margin: 2px 0 4px; }
+.usage-strip .bar i { display: block; height: 100%; background: var(--accent); }
+.usage-strip .split { display: flex; justify-content: space-between; gap: 6px; font-family: var(--mono); font-size: 10.5px; }
+.usage-strip .split .in { color: #9db5ff; } .usage-strip .split .out { color: #e6c07b; }
