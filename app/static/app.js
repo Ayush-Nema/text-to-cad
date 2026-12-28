@@ -708,6 +708,8 @@ function apply(ev, run, live) {
     if (ev.node in { spec: 1, repair: 1 }) run.lastSpec = ev.data;
     if (ev.node in { validate: 1, compile: 1 } && ev.data?.errors?.length) run.lastErrors = ev.data.errors;
   } else if (ev.type === "done" || ev.type === "error") {
+    // What a refinement of this run starts from.
+    if (ev.ok) run.built = { spec: ev.spec, code: ev.code || null };
     finish(ev, run, live);
   }
 }
@@ -723,7 +725,7 @@ async function finish(ev, run, live) {
   } else if (ev.ok && run.result) {
     run.status = "ok";
     const r = run.result, m = r.metrics;
-    out.innerHTML = `<div class="outcome ok"><h3>Part ready</h3><p>Built a valid solid and checked it against the spec. Download it from the bottom right of the viewer.</p></div>`;
+    out.innerHTML = `<div class="outcome ok"><h3>Part ready</h3><p>Built a valid solid and checked it against the spec. Download it from the bottom right of the viewer. To change it, type what to change in the prompt box on the left.</p></div>`;
     $("#dims").innerHTML = ["X", "Y", "Z"].map((a, i) => `<span>${a} <b>${fmt(m.bbox_mm[i])}</b></span>`).join("") + `<span>V <b>${num(m.volume_mm3)}</b> mm³</span>`;
     $("#dl-step").href = r.files.step; $("#dl-stl").href = r.files.stl; $("#dl-py").href = r.files.design;
     try {
@@ -758,27 +760,33 @@ async function finish(ev, run, live) {
     save();
     renderHistory();
   }
+  if (current === run) renderComposer();
 }
 
 /* ---------------- Running ---------------- */
-async function generate(prompt) {
+// parent: the run whose built part this prompt changes; omitted for a new part.
+// base ({ spec, code }) is copied onto the run so retries work even after the parent leaves storage.
+async function generate(prompt, parent = null, base = parent?.built || null, root = parent ? rootOf(parent) : null) {
   prompt = prompt.trim();
   if (!prompt) return $("#prompt").focus();
   abort?.abort();
-  const run = { id: crypto.randomUUID(), prompt, model: $("#model").value, ts: Date.now(), status: "run", events: [] };
+  const run = { id: crypto.randomUUID(), prompt, model: $("#model").value, ts: Date.now(), status: "run", events: [], base,
+    parent: parent?.id, root };
+  run.root ||= run.id;
+  $("#prompt").value = "";
   current = run;
   runs.unshift(run);
   renderHistory();
   resetPipeline(run);
   $("#viewer-busy").classList.remove("hidden");
-  setBusy(true);
+  renderComposer();
   const t0 = performance.now();
   timerId = setInterval(() => ($("#timer").textContent = `${((performance.now() - t0) / 1000).toFixed(1)}s`), 100);
 
   abort = new AbortController();
   const signal = abort.signal;
   try {
-    const res = await fetch("/api/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt, model: run.model }), signal });
+    const res = await fetch("/api/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt, model: run.model, base_spec: base?.spec, base_code: base?.code }), signal });
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `HTTP ${res.status}`);
     const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
     let buf = "";
@@ -800,7 +808,11 @@ async function generate(prompt) {
   } catch (e) {
     if (e.name === "AbortError") {
       run.status = "err"; runs = runs.filter((r) => r !== run); save();
-      if (current === run) { current = null; resetPipeline(null); }
+      if (current === run) {
+        // A stopped refinement goes back to the version it started from.
+        const p = runs.find((r) => r.id === run.parent);
+        if (p) show(p); else { current = null; resetPipeline(null); renderComposer(); }
+      }
       renderHistory();
     }
     else { const ev = { type: "error", message: e.message }; run.events.push(ev); if (current === run) apply(ev, run, true); }
@@ -812,26 +824,51 @@ async function generate(prompt) {
 
 function setBusy(busy) {
   const b = $("#go");
-  b.textContent = busy ? "Stop" : "Generate";
+  b.textContent = busy ? "Stop" : current?.built || current?.base ? "Apply change" : "Generate";
   b.classList.toggle("primary", !busy);
+}
+
+const rootOf = (r) => r.root || r.id;
+
+// The composer shows the current part's prompts in order; sending from it refines the open version.
+function renderComposer() {
+  const thread = current ? runs.filter((r) => rootOf(r) === rootOf(current)).sort((a, b) => a.ts - b.ts) : [];
+  const ol = $("#thread");
+  ol.innerHTML = thread.map((r, i) => `<li><button type="button" class="${r === current ? "active" : ""}" data-run="${r.id}" title="Open this version"><span class="dot ${r.status}"></span><span class="txt">${esc(r.prompt)}</span><span class="v">v${i + 1}</span></button></li>`).join("");
+  ol.classList.toggle("hidden", !thread.length);
+  ol.querySelector(".active")?.scrollIntoView({ block: "nearest" });
+  const refining = !!(current?.built || current?.base);
+  $("#prompt-form").classList.toggle("refining", refining);
+  $("#prompt-label").textContent = refining ? "Refine this part" : "Describe a part";
+  $("#prompt").placeholder = refining
+    ? "e.g. make it 5 mm thicker, add a 4 mm hole in each corner"
+    : "e.g. A 60×40×8 mm mounting plate with four M4 through holes 5 mm from each edge and 1 mm fillets on vertical edges";
+  setBusy(current?.status === "run");
 }
 
 function show(run) {
   if (abort && current?.status === "run") abort.abort();
   current = run;
   resetPipeline(run);
-  $("#prompt").value = run.prompt;
+  $("#prompt").value = "";
   $("#model").value = run.model;
   run.result = run.lastSpec = run.lastErrors = undefined;
   run.events.forEach((ev) => apply(ev, run, false));
   const total = run.events.reduce((s, e) => s + (e.ms || 0), 0);
   if (total) $("#timer").textContent = `${(total / 1000).toFixed(1)}s`;
   renderHistory();
+  renderComposer();
 }
 
 function renderHistory() {
   const ul = $("#history-list");
-  ul.innerHTML = runs.map((r) => `<li><button class="${r === current ? "active" : ""}" data-run="${r.id}"><span class="dot ${r.status}"></span><span class="txt">${esc(r.prompt)}</span></button></li>`).join("");
+  // One entry per part: its first prompt, opening its newest version (runs is newest first).
+  const parts = new Map();
+  for (const r of runs) {
+    const p = parts.get(rootOf(r));
+    if (p) { p.first = r; p.n++; } else parts.set(rootOf(r), { latest: r, first: r, n: 1 });
+  }
+  ul.innerHTML = [...parts.entries()].map(([root, p]) => `<li><button class="${current && rootOf(current) === root ? "active" : ""}" data-run="${p.latest.id}"><span class="dot ${p.latest.status}"></span><span class="txt">${esc(p.first.prompt)}${p.n > 1 ? ` <span class="muted">· ${p.n} versions</span>` : ""}</span></button></li>`).join("");
   $("#history-empty").classList.toggle("hidden", runs.length > 0);
   railStatus(current?.status);
 }
@@ -864,7 +901,11 @@ const railStatus = (st) => { $("#rail-status").className = `dot ${st || ""}`; };
 $("#prompt-form").addEventListener("submit", (e) => {
   e.preventDefault();
   if (current?.status === "run" && abort) { abort.abort(); return; }
-  generate($("#prompt").value);
+  const v = $("#prompt").value;
+  // A built part is refined; after a failure or question, the prompt is re-tried in the same thread.
+  if (current?.built) generate(v, current);
+  else if (current) retry(v);
+  else generate(v);
 });
 $("#prompt").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $("#prompt-form").requestSubmit(); }
@@ -876,17 +917,19 @@ function newPart() {
   resetPipeline(null);
   $("#prompt").value = "";
   $("#prompt").focus();
-  setBusy(false);
   renderHistory();
+  renderComposer();
 }
-$("#clear-history").onclick = () => { runs = runs.filter((r) => r.status === "run"); save(); renderHistory(); };
+$("#clear-history").onclick = (e) => {
+  e.preventDefault(); // it sits in the History <summary>: don't toggle the section
+  runs = runs.filter((r) => r.status === "run"); save(); renderHistory(); };
 
 document.addEventListener("click", (e) => {
   const t = e.target.closest("button, a");
   if (!t) return;
   if (t.dataset.toggle) { togglePanel(t.dataset.toggle); return; }
   if (t.dataset.excat) { exCat = t.dataset.excat; localStorage.setItem("ttc.exCat", exCat); renderExamples(); return; }
-  if (t.dataset.example) { $("#prompt").value = t.dataset.example; generate(t.dataset.example); }
+  if (t.dataset.example) generate(t.dataset.example);
   else if (t.dataset.run) { const r = runs.find((x) => x.id === t.dataset.run); if (r && r !== current) show(r); }
   else if (t.classList.contains("step-head")) {
     const li = t.closest(".step"); li.classList.toggle("open");
@@ -900,8 +943,8 @@ document.addEventListener("click", (e) => {
     const pre = t.parentElement.nextElementSibling; pre.classList.toggle("hidden");
     t.textContent = pre.classList.contains("hidden") ? "Show raw JSON" : "Hide raw JSON";
   }
-  else if ("retry" in t.dataset && current) generate(current.prompt);
-  else if ("edit" in t.dataset) $("#prompt").focus();
+  else if ("retry" in t.dataset && current) retry(current.prompt);
+  else if ("edit" in t.dataset) { $("#prompt").value = current?.prompt || ""; $("#prompt").focus(); }
   else if (t.dataset.answer && current) answer(t.closest(".q"), t.dataset.answer);
 });
 document.addEventListener("submit", (e) => {
@@ -914,8 +957,12 @@ document.addEventListener("submit", (e) => {
 function answer(qEl, text) {
   const q = $("#outcome")._questions?.[+qEl.dataset.q];
   const prompt = `${current.prompt}\n\n(Clarification: ${q ? q.question : ""} Answer: ${text})`;
-  $("#prompt").value = prompt;
-  generate(prompt);
+  retry(prompt);
+}
+
+// Re-run a prompt as a sibling of the current run: same starting part, same place in the thread.
+function retry(prompt) {
+  generate(prompt, runs.find((r) => r.id === current.parent) || null, current.base || null, rootOf(current));
 }
 
 document.addEventListener("keydown", (e) => {

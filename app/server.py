@@ -34,6 +34,9 @@ class GenerateRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=4000)
     model: str = "gpt-4.1-mini"
     seed: int = 0
+    # Refinement: the part being changed, echoed back from that run's `done` event.
+    base_spec: dict | None = None
+    base_code: str | None = Field(None, max_length=100_000)
 
 
 def _file_url(run_id: str, path: str | None) -> str | None:
@@ -71,6 +74,15 @@ def _step_payload(node: str, out: dict, run_id: str) -> dict:
     return {}
 
 
+def _initial_state(req: GenerateRequest) -> dict:
+    state = {"messages": [HumanMessage(content=req.prompt)]}
+    if req.base_spec:
+        state["base_spec"] = req.base_spec
+        if req.base_code:
+            state["base_code"] = req.base_code
+    return state
+
+
 def _run_graph(req: GenerateRequest, run_id: str, emit) -> None:
     """Runs in a worker thread (the graph and LLM calls are blocking)."""
     out_dir = RUNS / run_id
@@ -78,7 +90,7 @@ def _run_graph(req: GenerateRequest, run_id: str, emit) -> None:
     started: dict[str, float] = {}
     final: dict = {}
     try:
-        for ev in graph.stream({"messages": [HumanMessage(content=req.prompt)]}, stream_mode="tasks"):
+        for ev in graph.stream(_initial_state(req), stream_mode="tasks"):
             if "result" not in ev:  # task start
                 started[ev["id"]] = time.monotonic()
                 emit({"type": "step_start", "id": ev["id"], "node": ev["name"]})
@@ -94,7 +106,7 @@ def _run_graph(req: GenerateRequest, run_id: str, emit) -> None:
                   "data": _step_payload(ev["name"], out, run_id)})
         emit({"type": "done", "ok": bool(final.get("stl_path")),
               "needs_clarification": bool(final.get("needs_clarification")),
-              "spec": final.get("parts_spec")})
+              "spec": final.get("parts_spec"), "code": final.get("design_code")})
     except Exception as e:  # noqa: BLE001 - surface any failure (bad API key, network) to the UI
         emit({"type": "error", "message": f"{type(e).__name__}: {e}"})
 

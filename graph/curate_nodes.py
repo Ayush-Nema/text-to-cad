@@ -71,10 +71,18 @@ def make_generate_partspec_node(llm: BaseChatModel):
 
     def _node(state: GraphState) -> GraphState:
         # Keep LLM input small & stable for determinism
-        llm_messages = [
-            ("system", partspec_prompt.PARTSPEC_SYSTEM_PROMPT),
-            ("human", latest_human_text(state.get("messages", []))),
-        ]
+        request = latest_human_text(state.get("messages", []))
+        base = state.get("base_spec")
+        if base:  # refinement: edit the built part instead of starting over
+            llm_messages = [
+                ("system", partspec_prompt.PARTSPEC_SYSTEM_PROMPT + partspec_prompt.PARTSPEC_REFINE_RULES),
+                ("human", json.dumps({"current_parts_spec": base, "change_request": request}, sort_keys=True)),
+            ]
+        else:
+            llm_messages = [
+                ("system", partspec_prompt.PARTSPEC_SYSTEM_PROMPT),
+                ("human", request),
+            ]
         result, last_error = _invoke_spec(structured_llm, llm_messages)
 
         if result is None:
@@ -144,6 +152,17 @@ def make_compile_export_node(out_dir: str):
     return _node
 
 
+def _spec_source(spec: dict) -> Optional[str]:
+    """build() source of a spec-route part, so a refinement that moves it to the general
+    route edits code that already has every feature instead of re-deriving them from notes."""
+    if spec.get("general_geometry"):
+        return None
+    try:
+        return emit_design(spec).split('\nif __name__ == "__main__":')[0].rstrip()
+    except CADCompileError:
+        return None
+
+
 def make_codegen_node(llm: BaseChatModel):
     """General path: the LLM writes the CadQuery build() module. Called again with
     the previous code + errors when execution or verification fails."""
@@ -161,6 +180,10 @@ def make_codegen_node(llm: BaseChatModel):
         if previous:
             payload["previous_code"] = previous
             payload["errors"] = [e["message"] for e in state.get("validation_errors") or []]
+        elif state.get("base_spec"):  # refinement: modify the code of the part being changed
+            base_code = state.get("base_code") or _spec_source(state["base_spec"])
+            if base_code:
+                payload["base_code"] = base_code
         llm_messages = [
             ("system", codegen_prompt.CODEGEN_SYSTEM_PROMPT),
             ("human", json.dumps(payload, sort_keys=True)),

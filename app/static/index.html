@@ -37,25 +37,26 @@
   <button class="collapse-btn" data-toggle="left" aria-expanded="true" aria-controls="left-body" title="Hide panel ([)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button></div>
     <div class="panel-body" id="left-body">
     <form id="prompt-form" class="composer">
-      <label for="prompt" class="label">Describe a part</label>
+      <label for="prompt" class="label" id="prompt-label">Describe a part</label>
+      <ol id="thread" class="thread hidden" aria-label="Prompts for this part"></ol>
       <textarea id="prompt" rows="5" placeholder="e.g. A 60×40×8 mm mounting plate with four M4 through holes 5 mm from each edge and 1 mm fillets on vertical edges"></textarea>
       <div class="composer-foot">
-        <span class="hint"><kbd>⌘</kbd><kbd>↵</kbd> to generate</span>
+        <span class="hint"><kbd>⌘</kbd><kbd>↵</kbd> to send</span>
         <button id="go" class="btn primary" type="submit">Generate</button>
       </div>
     </form>
 
-    <section class="examples" id="examples">
-      <div class="label">Try an example</div>
+    <details class="examples fold" id="examples">
+      <summary class="label">Try an example</summary>
       <div class="ex-cats" id="ex-cats" role="tablist" aria-label="Example categories"></div>
       <div class="ex-list" id="ex-list" role="tabpanel"></div>
-    </section>
+    </details>
 
-    <section class="history">
-      <div class="label row">History <button id="clear-history" class="link" type="button">Clear</button></div>
+    <details class="history fold">
+      <summary class="label row">History <button id="clear-history" class="link" type="button">Clear</button></summary>
       <ul id="history-list"></ul>
       <p id="history-empty" class="muted small">Parts you generate appear here.</p>
-    </section>
+    </details>
     </div>
   </aside>
 

@@ -45,6 +45,9 @@ INTERPRETATION RULES:
 - Holes:
   - through_hole / blind_hole: require on_face, diameter, and either position OR distance_from_edges.
   - "Corner holes" / "near edges" with no offsets: you MUST ask a blocking clarification (do not silently default).
+  - "Partial" / "blind" / "not through" / "N mm deep" holes are blind_hole, and depth MUST be less than the material
+    thickness along the drilling direction (a depth equal to the thickness is a through hole). If no depth is given,
+    default it to half that thickness and record it in defaults_applied; never default it to the full thickness.
   - "M6 hole" / "M3 hole" / etc. without specifying clearance vs tap: you MUST ask a blocking clarification.
   - Hole position only meaningful when there's enough info to place it deterministically — otherwise ask.
 - Fillet/chamfer: require radius (or distance for chamfer) and edges. If "round edges" with no radius given, ask
@@ -110,4 +113,24 @@ Example 7 — "a 100 x 60 x 40mm enclosure, open on top, 2mm walls":
   design_notes = "Box 100 (X) x 60 (Y) x 40 (Z) mm centered on the origin. Hollow it out from the top face leaving
   2 mm walls and a 2 mm floor; the top is open.",
   checks.expected_bbox = {{x: 100, y: 60, z: 40}}.
+"""
+
+
+# Appended to the system prompt when the user is changing a part that was already built.
+PARTSPEC_REFINE_RULES = """
+
+REFINEMENT MODE (this request edits an existing part):
+The human message is JSON: current_parts_spec (the part as built now) and change_request (what the user wants changed).
+- Return the COMPLETE updated PartSpec. Start from current_parts_spec and apply ONLY change_request; keep every other
+  value (units, part_name, base, untouched features, their dimensions and positions) exactly as it is.
+- Interpret numbers in change_request in the spec's units unless the request names other units (then convert).
+- Update checks so they describe the changed part: expected_bbox must be the new overall extents; drop a volume range
+  the change invalidates.
+- If the change cannot be expressed with the capability list, switch to the GENERAL route; on the general route,
+  design_notes must describe the WHOLE finished part (not just the change): carry over EVERY existing feature of
+  current_parts_spec (each hole, cut, fillet, chamfer) with its size, face and position, unless the change removes it.
+  A hole through a floor stays a hole through that floor.
+- The clarification and REFUSE rules apply to the change exactly as to a new request. If the change is ambiguous
+  (e.g. "make it bigger" with no amount), ask a blocking clarification instead of guessing.
+- Clear defaults_applied entries that no longer apply; record any new default the change needed.
 """
