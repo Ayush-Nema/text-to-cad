@@ -48,6 +48,17 @@ cases:
       single_solid: true
       out_of_scope: false
 
+  - id: blind_hole_no_depth
+    # "partial" with no depth must stay blind (once came out 8 mm deep = through). Through would be 18974.
+    prompt: "60x40x8 mm plate with a partial 6 mm hole in the center"
+    expected:
+      volume_mm3: [18985, 19195]
+      base_type: box
+      bbox_mm: [60, 40, 8]
+      feature_types_include: [blind_hole]
+      single_solid: true
+      out_of_scope: false
+
   - id: pocket_and_holes
     prompt: "80mm x 50mm x 12mm block with a 50x25 rectangular pocket 4mm deep on top, plus three 4.2mm blind holes 8mm deep spaced 20mm apart along the X axis"
     expected:

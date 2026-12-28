@@ -203,6 +203,14 @@ FeatureSpec = Union[
 ]
 
 
+class HoleCheck(BaseModel):
+    """Round holes the request asks for: `count` holes of `diameter` (spec units).
+    through=false for blind / partial / 'N mm deep' holes."""
+    diameter: float
+    count: int = 1
+    through: bool = True
+
+
 class Checks(BaseModel):
     """What the finished part must measure, taken from the user's request. The
     executor verifies the built solid against these (deterministic oracle)."""
@@ -211,6 +219,8 @@ class Checks(BaseModel):
     # Expected solid volume in spec units^3, when the request pins it down.
     volume_min: Optional[float] = None
     volume_max: Optional[float] = None
+    # Every round hole the request names, checked against the holes measured on the built solid.
+    holes: List[HoleCheck] = Field(default_factory=list)
 
 
 # ---- PartSpec ----

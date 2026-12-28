@@ -90,18 +90,35 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line-2); border-bottom-wid
 .composer-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; }
 .hint { font-size: 12px; color: var(--muted); }
 
-.fold > summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 6px; }
+/* Collapsible cards (examples, history): one header row each, distinct icon + tint */
+.fold { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel-2); overflow: hidden; }
+.fold > summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 10px; padding: 10px 12px; user-select: none; }
 .fold > summary::-webkit-details-marker { display: none; }
-.fold > summary::before { content: "›"; display: inline-block; transition: transform .15s; }
-.fold[open] > summary::before { transform: rotate(90deg); }
+.fold > summary:hover { background: #ffffff08; }
+.fold[open] > summary { border-bottom: 1px solid var(--line); }
+.fold-icon { flex: none; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 7px; }
+.fold-icon svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.fold-icon.ex { background: #f5b94a1f; color: #f5b94a; }
+.fold-icon.hist { background: #5b8cff1f; color: var(--accent); }
+.fold-title { flex: 1; font-size: 13px; font-weight: 600; color: var(--text); }
+.fold .count { font-size: 11px; color: var(--muted); background: var(--bg); border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; }
+.fold .count:empty { display: none; }
+.fold .chev { flex: none; width: 16px; height: 16px; fill: none; stroke: var(--muted); stroke-width: 2; transition: transform .15s; }
+.fold[open] .chev { transform: rotate(90deg); }
+.fold-body { padding: 10px 12px 12px; }
+.fold .clear { margin-top: 6px; }
 /* Prompt thread: one bubble per prompt of the current part; each opens that version */
 .thread { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 40vh; overflow-y: auto; }
-.thread button { width: 100%; display: flex; gap: 8px; align-items: flex-start; text-align: left; padding: 8px 10px; border-radius: var(--radius); border: 1px solid var(--line); background: var(--panel-2); color: var(--text); font: inherit; font-size: 13px; line-height: 1.45; cursor: pointer; white-space: pre-wrap; }
-.thread button:hover { border-color: var(--line-2); }
-.thread button.active { border-color: #5b8cff88; background: #5b8cff1a; }
+.thread li { display: flex; gap: 4px; align-items: flex-start; }
+.thread .bubble { flex: 1; min-width: 0; display: flex; gap: 8px; align-items: flex-start; text-align: left; padding: 8px 10px; border-radius: var(--radius); border: 1px solid var(--line); background: var(--panel-2); color: var(--text); font: inherit; font-size: 13px; line-height: 1.45; cursor: pointer; white-space: pre-wrap; }
+.thread .bubble:hover { border-color: var(--line-2); }
+.thread .bubble.active { border-color: #5b8cff88; background: #5b8cff1a; }
 .thread .v { flex: none; font-size: 11px; color: var(--muted); padding-top: 2px; }
 .thread .dot { margin-top: 5px; }
 .thread .txt { flex: 1; min-width: 0; }
+.thread .rerun { flex: none; width: 26px; height: 26px; margin-top: 4px; border: 0; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; font-size: 14px; opacity: .5; }
+.thread li:hover .rerun, .thread .rerun:focus-visible { opacity: 1; }
+.thread .rerun:hover { background: var(--panel-2); color: var(--text); }
 .composer.refining textarea { min-height: 64px; }
 .chip { text-align: left; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; cursor: pointer; font-size: 13px; color: #c9cfd8; transition: border-color .15s; }
 .chip:hover { border-color: var(--accent); color: var(--text); }
@@ -109,7 +126,8 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line-2); border-bottom-wid
 
 .history ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .history li button { width: 100%; display: flex; gap: 8px; align-items: flex-start; text-align: left; background: none; border: 0; border-radius: 8px; padding: 7px 8px; cursor: pointer; }
-.history li button:hover, .history li button.active { background: var(--panel-2); }
+.history li button:hover, .history li button.active { background: #ffffff0d; }
+.fold .chip { background: var(--panel); }
 .history .txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; font-size: 13px; color: #c9cfd8; }
 .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; margin-top: 6px; background: var(--muted); }
 .dot.ok { background: var(--ok); } .dot.err { background: var(--err); } .dot.warn { background: var(--warn); } .dot.run { background: var(--accent); animation: pulse 1s infinite; }

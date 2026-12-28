@@ -26,6 +26,9 @@ Your job:
 - If fillet/chamfer is too large, reduce it to a safe value.
 - If pocket depth exceeds thickness, reduce pocket depth.
 - If blind hole depth exceeds thickness/height, reduce depth.
+- A hole-check error ("expected N ... hole(s) of D mm diameter, found M") means the FEATURES do not make the holes in
+  checks.holes. Fix the features (type, diameter, depth, pattern count) to match the request; change checks.holes
+  only if it misreads the user's request.
 - If a CADCompileError surfaces (path="compile" in validation_errors), the geometry was rejected by CadQuery itself —
   often because of an invalid combination of features (e.g. fillet larger than adjacent edge, hole bigger than face,
   pattern offsets out of part). Reduce the offending parameter or remove the feature; do not change the base type

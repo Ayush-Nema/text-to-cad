@@ -41,21 +41,26 @@
       <ol id="thread" class="thread hidden" aria-label="Prompts for this part"></ol>
       <textarea id="prompt" rows="5" placeholder="e.g. A 60×40×8 mm mounting plate with four M4 through holes 5 mm from each edge and 1 mm fillets on vertical edges"></textarea>
       <div class="composer-foot">
-        <span class="hint"><kbd>⌘</kbd><kbd>↵</kbd> to send</span>
+        <span class="hint"><kbd>↵</kbd> to send · <kbd>⌘</kbd><kbd>↵</kbd> new line</span>
         <button id="go" class="btn primary" type="submit">Generate</button>
       </div>
     </form>
 
     <details class="examples fold" id="examples">
-      <summary class="label">Try an example</summary>
-      <div class="ex-cats" id="ex-cats" role="tablist" aria-label="Example categories"></div>
-      <div class="ex-list" id="ex-list" role="tabpanel"></div>
+      <summary><span class="fold-icon ex" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3l2.2 5.3L20 9l-4.4 3.8L17 18.5 12 15.6 7 18.5l1.4-5.7L4 9l5.8-.7z"/></svg></span><span class="fold-title">Try an example</span><span class="count" id="ex-count"></span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></summary>
+      <div class="fold-body">
+        <div class="ex-cats" id="ex-cats" role="tablist" aria-label="Example categories"></div>
+        <div class="ex-list" id="ex-list" role="tabpanel"></div>
+      </div>
     </details>
 
     <details class="history fold">
-      <summary class="label row">History <button id="clear-history" class="link" type="button">Clear</button></summary>
-      <ul id="history-list"></ul>
-      <p id="history-empty" class="muted small">Parts you generate appear here.</p>
+      <summary><span class="fold-icon hist" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7M3 4v4h4M12 7v5l3 2"/></svg></span><span class="fold-title">History</span><span class="count" id="history-count"></span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></summary>
+      <div class="fold-body">
+        <ul id="history-list"></ul>
+        <p id="history-empty" class="muted small">Parts you generate appear here.</p>
+        <button id="clear-history" class="link clear" type="button">Clear history</button>
+      </div>
     </details>
     </div>
   </aside>

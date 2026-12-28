@@ -33,6 +33,10 @@ CRITICAL OUTPUT RULES:
 - checks: always fill checks.expected_bbox with the finished part's overall extents (x, y, z, in spec units) as
   implied by the request; it is REQUIRED on the general route. Fill volume_min/volume_max only when the request pins
   the volume down (e.g. a plain solid); leave them null otherwise.
+- checks.holes: list EVERY round hole the request asks for, as {{diameter, count, through}}, read from the REQUEST
+  (not from your features): count includes pattern repeats; through=false for blind / partial / "N mm deep" holes;
+  for counterbores and countersinks give the narrow bore. The built part is measured against this list, so a feature
+  that does not make the requested hole is caught. Leave it empty when the request has no holes.
 
 INTERPRETATION RULES:
 - Units: if the user explicitly specifies units, set units accordingly (mm, cm, in). Otherwise default to "mm" and

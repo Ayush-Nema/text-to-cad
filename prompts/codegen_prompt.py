@@ -19,6 +19,8 @@ HARD CONTRACT (violations are rejected before running):
 
 MODELLING RULES:
 - Center the part on the origin in X and Y; +Z is up. Make the overall extents match checks.expected_bbox.
+- checks.holes lists every round hole (diameter, count, through or blind); the built part is measured against it.
+  Make blind holes with .hole(d, depth) where depth is less than the material they go into.
 - Put every dimension in a named variable at the top of build() so the file is easy to edit.
 - Combine bodies with .union(); remove material with .cut(), .hole(), .cutBlind(-depth) (NEGATIVE depth cuts into
   the part) or .cutThruAll(). Use .shell(-thickness) on a face selection (e.g. .faces(">Z").shell(-2)) for open boxes.

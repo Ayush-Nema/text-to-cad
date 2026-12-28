@@ -834,7 +834,7 @@ const rootOf = (r) => r.root || r.id;
 function renderComposer() {
   const thread = current ? runs.filter((r) => rootOf(r) === rootOf(current)).sort((a, b) => a.ts - b.ts) : [];
   const ol = $("#thread");
-  ol.innerHTML = thread.map((r, i) => `<li><button type="button" class="${r === current ? "active" : ""}" data-run="${r.id}" title="Open this version"><span class="dot ${r.status}"></span><span class="txt">${esc(r.prompt)}</span><span class="v">v${i + 1}</span></button></li>`).join("");
+  ol.innerHTML = thread.map((r, i) => `<li><button type="button" class="bubble${r === current ? " active" : ""}" data-run="${r.id}" title="Open this version"><span class="dot ${r.status}"></span><span class="txt">${esc(r.prompt)}</span><span class="v">v${i + 1}</span></button><button type="button" class="rerun" data-rerun="${r.id}" title="Retry this prompt (adds a new version)" aria-label="Retry v${i + 1}">↻</button></li>`).join("");
   ol.classList.toggle("hidden", !thread.length);
   ol.querySelector(".active")?.scrollIntoView({ block: "nearest" });
   const refining = !!(current?.built || current?.base);
@@ -870,6 +870,8 @@ function renderHistory() {
   }
   ul.innerHTML = [...parts.entries()].map(([root, p]) => `<li><button class="${current && rootOf(current) === root ? "active" : ""}" data-run="${p.latest.id}"><span class="dot ${p.latest.status}"></span><span class="txt">${esc(p.first.prompt)}${p.n > 1 ? ` <span class="muted">· ${p.n} versions</span>` : ""}</span></button></li>`).join("");
   $("#history-empty").classList.toggle("hidden", runs.length > 0);
+  $("#clear-history").classList.toggle("hidden", !runs.length);
+  $("#history-count").textContent = parts.size || "";
   railStatus(current?.status);
 }
 
@@ -878,6 +880,7 @@ function renderHistory() {
 const EX_CATS = [...new Set(EXAMPLES.map((e) => e[0]))];
 let exCat = localStorage.getItem("ttc.exCat");
 if (!EX_CATS.includes(exCat)) exCat = EX_CATS[0];
+$("#ex-count").textContent = EXAMPLES.length;
 function renderExamples() {
   $("#ex-cats").innerHTML = EX_CATS.map((c) => `<button role="tab" aria-selected="${c === exCat}" data-excat="${esc(c)}">${esc(c)}<span class="n">${EXAMPLES.filter((e) => e[0] === c).length}</span></button>`).join("");
   $("#ex-list").innerHTML = EXAMPLES.filter((e) => e[0] === exCat).map(([, tag, p]) => `<button class="chip" data-example="${esc(p)}"><span class="tag">${esc(tag)}</span>${esc(p)}</button>`).join("");
@@ -908,7 +911,11 @@ $("#prompt-form").addEventListener("submit", (e) => {
   else generate(v);
 });
 $("#prompt").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $("#prompt-form").requestSubmit(); }
+  if (e.key !== "Enter" || e.isComposing) return;
+  e.preventDefault();
+  // Enter sends; ⌘/Ctrl+Enter (or Shift+Enter) adds a new line.
+  if (e.metaKey || e.ctrlKey || e.shiftKey) e.target.setRangeText("\n", e.target.selectionStart, e.target.selectionEnd, "end");
+  else $("#prompt-form").requestSubmit();
 });
 $("#new-btn").onclick = newPart;
 function newPart() {
@@ -920,8 +927,7 @@ function newPart() {
   renderHistory();
   renderComposer();
 }
-$("#clear-history").onclick = (e) => {
-  e.preventDefault(); // it sits in the History <summary>: don't toggle the section
+$("#clear-history").onclick = () => {
   runs = runs.filter((r) => r.status === "run"); save(); renderHistory(); };
 
 document.addEventListener("click", (e) => {
@@ -943,6 +949,7 @@ document.addEventListener("click", (e) => {
     const pre = t.parentElement.nextElementSibling; pre.classList.toggle("hidden");
     t.textContent = pre.classList.contains("hidden") ? "Show raw JSON" : "Hide raw JSON";
   }
+  else if (t.dataset.rerun) { const r = runs.find((x) => x.id === t.dataset.rerun); if (r) retry(r.prompt, r); }
   else if ("retry" in t.dataset && current) retry(current.prompt);
   else if ("edit" in t.dataset) { $("#prompt").value = current?.prompt || ""; $("#prompt").focus(); }
   else if (t.dataset.answer && current) answer(t.closest(".q"), t.dataset.answer);
@@ -961,8 +968,8 @@ function answer(qEl, text) {
 }
 
 // Re-run a prompt as a sibling of the current run: same starting part, same place in the thread.
-function retry(prompt) {
-  generate(prompt, runs.find((r) => r.id === current.parent) || null, current.base || null, rootOf(current));
+function retry(prompt, of = current) {
+  generate(prompt, runs.find((r) => r.id === of.parent) || null, of.base || null, rootOf(of));
 }
 
 document.addEventListener("keydown", (e) => {
