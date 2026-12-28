@@ -128,6 +128,9 @@ The human message is JSON: current_parts_spec (the part as built now) and change
 - Return the COMPLETE updated PartSpec. Start from current_parts_spec and apply ONLY change_request; keep every other
   value (units, part_name, base, untouched features, their dimensions and positions) exactly as it is.
 - Interpret numbers in change_request in the spec's units unless the request names other units (then convert).
+- change_request may end with "(Selected face — ...)": the face the user clicked in the 3D viewer, in the built part's
+  coordinates (mm). "this face" / "here" / "it" mean that face. An outer face names its on_face; put features on it.
+  For an inner face (pocket floor, step) or a curved face, use its center and size to find the feature it belongs to.
 - Update checks so they describe the changed part: expected_bbox must be the new overall extents; drop a volume range
   the change invalidates.
 - If the change cannot be expressed with the capability list, switch to the GENERAL route; on the general route,

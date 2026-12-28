@@ -123,6 +123,14 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line-2); border-bottom-wid
 .thread .del { font-size: 12px; }
 .thread .del:hover { color: #ff6b6b; }
 .composer.refining textarea { min-height: 64px; }
+/* Face picked in the viewer: the next refinement applies to it */
+.face-chip { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; padding: 6px 6px 6px 10px; border: 1px solid #f5b84a88; background: #f5b84a14; border-radius: var(--radius); font-size: 12px; }
+.face-chip .sw { flex: none; width: 10px; height: 10px; border-radius: 3px; background: #f5b84a; }
+.face-chip .txt { flex: 1; min-width: 0; } .face-chip small { display: block; color: var(--muted); }
+.face-chip button { flex: none; width: 24px; height: 24px; border: 0; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; }
+.face-chip button:hover { background: var(--panel-2); color: var(--text); }
+.composer.has-face textarea { border-color: #f5b84a88; }
+.thread .on-face { display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 999px; background: #f5b84a22; color: #f5b84a; font-size: 11px; }
 .chip { text-align: left; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; cursor: pointer; font-size: 13px; color: #c9cfd8; transition: border-color .15s; }
 .chip:hover { border-color: var(--accent); color: var(--text); }
 .chip .tag { font-size: 10px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); display: block; }

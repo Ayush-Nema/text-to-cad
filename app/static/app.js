@@ -267,7 +267,40 @@ function faceCardHTML(id, pinned) {
   rows.push(["Area", `${num(f.area)} mm²`], ["Center", `(${n3(f.center).join(", ")})`]);
   return `<div class="fc-head"><span class="fc-type t-${esc(f.type)}">${esc(TYPE_NAME[f.type] || f.type)}</span><span class="fc-id">Face ${id + 1} of ${faceData.faces.length}</span></div>
     <dl class="kv">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
-    <div class="fc-foot">${pinned ? "Pinned · click empty space or Esc to clear" : "Click to pin"}</div>`;
+    <div class="fc-foot">${current?.built
+      ? (pinned ? "Selected · describe the change in the prompt · Esc clears" : "Click to select and modify this face")
+      : (pinned ? "Pinned · click empty space or Esc to clear" : "Click to pin")}</div>`;
+}
+
+// A face in words, in the part's own coordinates: `label` for the chip, `desc` for the LLM.
+const SIDE = { "+Z": "Top", "−Z": "Bottom", "+X": "Right", "−X": "Left", "+Y": "Back", "−Y": "Front" };
+function faceText(id) {
+  const f = faceData.faces[id], at = `centered at (${n3(f.center).join(", ")}) mm, area ${num(f.area)} mm²`;
+  if (f.type === "plane") {
+    const dir = dirLabel(f.normal), axis = f.normal.findIndex((x) => Math.abs(Math.abs(x) - 1) < 1e-3);
+    if (axis < 0) return { label: `Angled flat face`, desc: `a flat face with normal ${dir}, ${at}` };
+    const bb = model.geometry.boundingBox, c = f.center[axis], k = "xyz"[axis];
+    const outer = Math.abs(c - ((f.normal[axis] > 0 ? bb.max[k] : bb.min[k]) - modelOffset[k])) < 1e-3 * span;
+    const pos = `${"XYZ"[axis]} = ${fmt(c)} mm`;
+    return outer
+      ? { label: `${SIDE[dir]} face (${dir})`, desc: `the part's outer ${SIDE[dir].toLowerCase()} face (on_face "${dir.replace("−", "-")}"), flat, at ${pos}, ${at}` }
+      : { label: `Flat face facing ${dir} · ${pos}`, desc: `an inner flat face facing ${dir} at ${pos} (not the outer ${SIDE[dir].toLowerCase()} face), ${at}` };
+  }
+  const name = (TYPE_NAME[f.type] || f.type).toLowerCase(), axis = f.axis ? `, axis ${axisLabel(f.axis)}` : "";
+  const size = f.radius != null ? ` Ø ${fmt(f.radius * 2, 3)} mm` : f.major_radius != null ? ` R ${fmt(f.major_radius, 3)}/${fmt(f.minor_radius, 3)} mm` : "";
+  return { label: `${name[0].toUpperCase()}${name.slice(1)}${size}${axis}`, desc: `a ${name} face${size}${axis}, ${at}` };
+}
+
+// The pinned face rides along with the next refinement; only a built part can be refined.
+const selFace = () => (pinnedFace >= 0 && current?.built && current.status !== "run" ? { id: pinnedFace, ...faceText(pinnedFace) } : null);
+function syncFaceChip() {
+  const f = selFace(), chip = $("#face-chip");
+  chip.classList.toggle("hidden", !f);
+  $("#prompt-form").classList.toggle("has-face", !!f);
+  if (f) chip.innerHTML = `<span class="sw" aria-hidden="true"></span><span class="txt">${esc(f.label)}<small>Your change applies to this face</small></span><button type="button" data-unpin title="Clear selection (Esc)" aria-label="Clear face selection">✕</button>`;
+  if (current?.built) $("#prompt").placeholder = f
+    ? "e.g. add a 6 mm hole in the middle of this face, or chamfer its edges 1 mm"
+    : "e.g. make it 5 mm thicker, add a 4 mm hole in each corner — or click a face to change just that face";
 }
 
 function placeCard(e) {
@@ -300,6 +333,7 @@ function clearFace(all) {
   const card = $("#face-card");
   if (pinnedFace < 0) { card.classList.add("hidden"); delete card.dataset.placed; }
   else card.innerHTML = faceCardHTML(pinnedFace, true);
+  syncFaceChip();
 }
 
 let pickRaf = 0, downAt = null;
@@ -323,6 +357,8 @@ canvas.addEventListener("pointerup", (e) => {
   hoverFace = -2; // force refresh
   if (pinnedFace < 0) clearFace(false);
   setHover(id === pinnedFace ? id : -1, e);
+  syncFaceChip();
+  if (selFace()) { setPanel("left", false); $("#prompt").focus(); } // straight to typing the change
 });
 
 function applyOpts() {
@@ -805,12 +841,13 @@ function failureCard(run) {
 /* ---------------- Running ---------------- */
 // parent: the run whose built part this prompt changes; omitted for a new part.
 // base ({ spec, code }) is copied onto the run so retries work even after the parent leaves storage.
-async function generate(prompt, parent = null, base = parent?.built || null, root = parent ? rootOf(parent) : null) {
+// face ({ label, desc }): the face picked in the viewer that this change targets.
+async function generate(prompt, parent = null, base = parent?.built || null, root = parent ? rootOf(parent) : null, face = null) {
   prompt = prompt.trim();
   if (!prompt) return $("#prompt").focus();
   abort?.abort();
   const run = { id: crypto.randomUUID(), prompt, model: $("#model").value, ts: Date.now(), status: "run", events: [], base,
-    parent: parent?.id, root };
+    parent: parent?.id, root, face: face && { label: face.label, desc: face.desc } };
   run.root ||= run.id;
   $("#prompt").value = "";
   current = run;
@@ -825,7 +862,7 @@ async function generate(prompt, parent = null, base = parent?.built || null, roo
   abort = new AbortController();
   const signal = abort.signal;
   try {
-    const res = await fetch("/api/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt, model: run.model, base_spec: base?.spec, base_code: base?.code }), signal });
+    const res = await fetch("/api/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt: face ? `${prompt}\n\n(Selected face — apply the change to this face: ${face.desc})` : prompt, model: run.model, base_spec: base?.spec, base_code: base?.code }), signal });
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `HTTP ${res.status}`);
     const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
     let buf = "";
@@ -873,7 +910,7 @@ const rootOf = (r) => r.root || r.id;
 function renderComposer() {
   const thread = current ? runs.filter((r) => rootOf(r) === rootOf(current)).sort((a, b) => a.ts - b.ts) : [];
   const ol = $("#thread");
-  ol.innerHTML = thread.map((r, i) => `<li><button type="button" class="bubble${r === current ? " active" : ""}" data-run="${r.id}" title="Open this version"><span class="dot ${r.status}"></span><span class="txt">${esc(r.prompt)}</span><span class="v">v${i + 1}</span></button><button type="button" class="rerun" data-rerun="${r.id}" title="Retry this prompt (adds a new version)" aria-label="Retry v${i + 1}">↻</button><button type="button" class="rerun del" data-del="${r.id}" title="Delete this version" aria-label="Delete v${i + 1}">✕</button></li>`).join("");
+  ol.innerHTML = thread.map((r, i) => `<li><button type="button" class="bubble${r === current ? " active" : ""}" data-run="${r.id}" title="Open this version"><span class="dot ${r.status}"></span><span class="txt">${r.face ? `<span class="on-face" title="${esc(r.face.desc)}">${esc(r.face.label)}</span>` : ""}${esc(r.prompt)}</span><span class="v">v${i + 1}</span></button><button type="button" class="rerun" data-rerun="${r.id}" title="Retry this prompt (adds a new version)" aria-label="Retry v${i + 1}">↻</button><button type="button" class="rerun del" data-del="${r.id}" title="Delete this version" aria-label="Delete v${i + 1}">✕</button></li>`).join("");
   ol.classList.toggle("hidden", !thread.length);
   ol.querySelector(".active")?.scrollIntoView({ block: "nearest" });
   const refining = !!(current?.built || current?.base);
@@ -883,6 +920,7 @@ function renderComposer() {
     ? "e.g. make it 5 mm thicker, add a 4 mm hole in each corner"
     : "e.g. A 60×40×8 mm mounting plate with four M4 through holes 5 mm from each edge and 1 mm fillets on vertical edges";
   setBusy(current?.status === "run");
+  syncFaceChip();
 }
 
 function show(run) {
@@ -945,7 +983,7 @@ $("#prompt-form").addEventListener("submit", (e) => {
   if (current?.status === "run" && abort) { abort.abort(); return; }
   const v = $("#prompt").value;
   // A built part is refined; after a failure or question, the prompt is re-tried in the same thread.
-  if (current?.built) generate(v, current);
+  if (current?.built) generate(v, current, undefined, undefined, selFace());
   else if (current) retry(v);
   else generate(v);
 });
@@ -996,6 +1034,7 @@ document.addEventListener("click", (e) => {
   else if (t.dataset.suggestEdit !== undefined) { $("#prompt").value = t.dataset.suggestEdit; $("#prompt").focus(); }
   else if ("retry" in t.dataset && current) retry(current.prompt);
   else if ("edit" in t.dataset) { $("#prompt").value = current?.prompt || ""; $("#prompt").focus(); }
+  else if ("unpin" in t.dataset) { clearFace(true); $("#prompt").focus(); }
   else if (t.dataset.answer && current) answer(t.closest(".q"), t.dataset.answer);
 });
 document.addEventListener("submit", (e) => {
@@ -1030,7 +1069,7 @@ function deleteRun(id) {
 
 // Re-run a prompt as a sibling of the current run: same starting part, same place in the thread.
 function retry(prompt, of = current) {
-  generate(prompt, runs.find((r) => r.id === of.parent) || null, of.base || null, rootOf(of));
+  generate(prompt, runs.find((r) => r.id === of.parent) || null, of.base || null, rootOf(of), of.face);
 }
 
 document.addEventListener("keydown", (e) => {
