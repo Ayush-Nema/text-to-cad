@@ -43,4 +43,4 @@ uv add --goup group_name ruff
 uv run uvicorn app.server:app --port 8000
 ```
 
-Open http://localhost:8000. Every pipeline step (spec, validate, repair, codegen, compile) streams into the right-hand panel as it runs; the built part opens in the 3D viewer with STEP/STL/.py downloads. Run files land in `output/runs/<id>/`.
+Open http://localhost:8000. Every pipeline step (spec, validate, repair, codegen, compile) streams into the right-hand panel as it runs; the built part opens in the 3D viewer with STEP/STL/.py downloads and a dimensioned drawing (SVG). Built parts are also checked for manufacturability (thinnest wall, material around each hole); problems show as warnings and never block the build. Run files land in `output/runs/<id>/`.

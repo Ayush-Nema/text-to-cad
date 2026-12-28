@@ -75,17 +75,12 @@ def export_faces(shape: cq.Shape, path: Path) -> None:
                                separators=(",", ":")))
 
 
-def measure_holes(shape: cq.Shape) -> list:
-    """Every round hole in the solid: [{"diameter": mm, "through": bool}]. A hole is a full-circle,
-    concave cylindrical surface (one or more faces on the same axis and radius). It is through when
-    the material is open just past both of its ends (probed near its wall, so a counterbore's wide
-    part, which ends on a shoulder, reads as blind while its narrow bore reads as through)."""
+def _hole_groups(shape: cq.Shape) -> list:
+    """Round holes as groups of faces: a hole is a full-circle, concave cylindrical surface (one or
+    more faces on the same axis and radius). Each group: r, axis d, axis point o, faces, ..."""
     import math
     from OCP.BRepAdaptor import BRepAdaptor_Surface
-    from OCP.BRepClass3d import BRepClass3d_SolidClassifier
     from OCP.GeomAbs import GeomAbs_Cylinder
-    from OCP.gp import gp_Pnt
-    from OCP.TopAbs import TopAbs_OUT
 
     groups: dict = {}
     for f in shape.Faces():
@@ -107,24 +102,93 @@ def measure_holes(shape: cq.Shape) -> list:
         if f.normalAt(p).dot(radial) >= 0:
             continue  # convex: an outer surface or a boss, not a hole
         key = (round(r, 3), *(round(c, 3) for c in (d.x, d.y, d.z)), *(round(c, 2) for c in (o.x, o.y, o.z)))
-        g = groups.setdefault(key, {"r": r, "d": d, "o": o, "sweep": 0.0, "t": [], "radial": radial.normalized()})
+        g = groups.setdefault(key, {"r": r, "d": d, "o": o, "sweep": 0.0, "t": [], "faces": [],
+                                    "radial": radial.normalized()})
         g["sweep"] += u1 - u0
+        g["faces"].append(f)
         g["t"] += [(cq.Vector(v.toTuple()) - o).dot(d) for v in f.Vertices()]
+    # a partial arc is a fillet or a sector cut, not a hole
+    return [g for g in groups.values() if g["sweep"] >= 2 * math.pi - 1e-3 and g["t"]]
+
+
+def measure_holes(shape: cq.Shape) -> list:
+    """Every round hole in the solid: [{"diameter": mm, "through": bool}]. A hole is through when
+    the material is open just past both of its ends (probed near its wall, so a counterbore's wide
+    part, which ends on a shoulder, reads as blind while its narrow bore reads as through)."""
+    from OCP.BRepClass3d import BRepClass3d_SolidClassifier
+    from OCP.gp import gp_Pnt
+    from OCP.TopAbs import TopAbs_OUT
 
     def outside(pt: cq.Vector) -> bool:
         c = BRepClass3d_SolidClassifier(shape.wrapped, gp_Pnt(pt.x, pt.y, pt.z), 1e-6)
         return c.State() == TopAbs_OUT
 
     holes = []
-    for g in groups.values():
-        if g["sweep"] < 2 * math.pi - 1e-3 or not g["t"]:
-            continue  # partial arc: a fillet or a sector cut, not a hole
+    for g in _hole_groups(shape):
         eps = max(0.05, 0.01 * g["r"])
         near_wall = g["o"] + g["radial"] * (0.95 * g["r"])
         ends = (min(g["t"]) - eps, max(g["t"]) + eps)
         through = all(outside(near_wall + g["d"] * t) for t in ends)
         holes.append({"diameter": round(2 * g["r"], 4), "through": through})
     return sorted(holes, key=lambda h: (h["diameter"], h["through"]))
+
+
+def _min_thickness(shape: cq.Shape, faces: list, n: int = 8) -> tuple:
+    """Thinnest material behind the given faces: from an n x n grid of points on each face, a ray goes
+    into the solid along the inward normal; the shortest distance to where it leaves the solid wins.
+    Returns (mm, [x, y, z] of that point) or (inf, None).
+    shortcut: grid sampling along normals, so it can overstate the minimum by a few percent and miss
+    a thin spot smaller than the grid spacing; use a medial-axis / distance-field method if that bites."""
+    from OCP.BRepClass import BRepClass_FaceClassifier
+    from OCP.BRepGProp import BRepGProp_Face
+    from OCP.BRepTools import BRepTools
+    from OCP.gp import gp_Dir, gp_Lin, gp_Pnt, gp_Pnt2d, gp_Vec
+    from OCP.IntCurvesFace import IntCurvesFace_ShapeIntersector
+    from OCP.TopAbs import TopAbs_IN
+
+    rays = IntCurvesFace_ShapeIntersector()
+    rays.Load(shape.wrapped, 1e-6)
+    best, at = float("inf"), None
+    for f in faces:
+        u0, u1, v0, v1 = BRepTools.UVBounds_s(f.wrapped)
+        surface = BRepGProp_Face(f.wrapped)  # normals follow the face's orientation: outward
+        for i in range(n):
+            for j in range(n):
+                u, v = u0 + (u1 - u0) * (i + 0.5) / n, v0 + (v1 - v0) * (j + 0.5) / n
+                if BRepClass_FaceClassifier(f.wrapped, gp_Pnt2d(u, v), 1e-7).State() != TopAbs_IN:
+                    continue  # outside the face's trimmed boundary
+                p, normal = gp_Pnt(), gp_Vec()
+                surface.Normal(u, v, p, normal)
+                if normal.Magnitude() < 1e-12:
+                    continue
+                rays.Perform(gp_Lin(p, gp_Dir(normal.Reversed())), 1e-4, 1e9)
+                hits = [rays.WParameter(k) for k in range(1, rays.NbPnt() + 1)]
+                if hits and min(hits) < best:
+                    best, at = min(hits), [round(p.X(), 2), round(p.Y(), 2), round(p.Z(), 2)]
+    return best, at
+
+
+def measure_dfm(shape: cq.Shape) -> dict:
+    """Manufacturability measurements: the thinnest wall away from holes, and for each hole the
+    material between its wall and the nearest edge or other hole (its web)."""
+    holes = _hole_groups(shape)
+    hole_faces = {f.hashCode() for g in holes for f in g["faces"]}
+    wall, at = _min_thickness(shape, [f for f in shape.Faces() if f.hashCode() not in hole_faces])
+    webs = []
+    for g in holes:
+        web, web_at = _min_thickness(shape, g["faces"], n=16)  # denser: the web is at one angle around the hole
+        if web != float("inf"):
+            webs.append({"diameter": round(2 * g["r"], 4), "web_mm": round(web, 3), "at": web_at})
+    return {"min_wall_mm": None if wall == float("inf") else round(wall, 3), "min_wall_at": at, "hole_webs": webs}
+
+
+def _export_drawing(shape: cq.Shape, path: Path, title: str, holes) -> None:
+    # The runner is started with -I (no script dir on sys.path), so load the sibling module by path.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("drawing", Path(__file__).with_name("drawing.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.export_drawing(shape, path, title, holes)
 
 
 class StepFailed(Exception):
@@ -203,10 +267,21 @@ def main(design: Path, out_dir: Path, part_name: str, steps_path: Path | None = 
             holes = measure_holes(shape)
         except Exception as e:  # noqa: BLE001 - reported, so a hole check never passes silently
             holes = {"error": f"{type(e).__name__}: {e}"}
+        try:
+            dfm = measure_dfm(shape)
+        except Exception as e:  # noqa: BLE001 - advisory only; reported so a skipped check is visible
+            dfm = {"error": f"{type(e).__name__}: {e}"}
+        drawing = out_dir / f"{part_name}.drawing.svg"
+        try:
+            _export_drawing(shape, drawing, part_name, holes)
+        except Exception:  # noqa: BLE001 - optional output; never fail a good build over it
+            drawing = None
         bb = shape.BoundingBox()
         return {
             "steps": step_results,
             "holes": holes,
+            "dfm": dfm,
+            "drawing_path": str(drawing) if drawing else None,
             "faces_path": str(faces) if faces else None,
             "ok": True,
             "step_path": str(step),

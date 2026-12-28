@@ -159,3 +159,31 @@ def _check_holes(measured: Any, expected: List[Dict[str, Any]], scale: float) ->
             problems.append(f"expected {n} {_hole_kind(through)} hole(s) of {d:g} mm diameter, found {got} "
                             f"(holes on the built part: {found_all})")
     return problems
+
+
+# Manufacturability rules of thumb (advisory: they never fail a build). ~1 mm is a common floor for
+# FDM printing (2+ perimeters), CNC milling and molding alike; tune per process if one is targeted.
+MIN_WALL_MM = 1.0
+HOLE_WEB_RATIO = 0.5  # material around a hole should be at least half its diameter
+
+
+def dfm_warnings(metrics: Dict[str, Any]) -> List[str]:
+    """Plain-language manufacturability warnings from the runner's `dfm` measurements. Empty = none."""
+    dfm = metrics.get("dfm") or {}
+    if "error" in dfm:
+        return [f"manufacturability checks could not run ({dfm['error']})"]
+    warnings = []
+    wall = dfm.get("min_wall_mm")
+    if wall is not None and wall < MIN_WALL_MM:
+        at = ", ".join(f"{c:g}" for c in dfm.get("min_wall_at") or [])
+        warnings.append(f"thinnest wall is {wall:g} mm (near {at}), under {MIN_WALL_MM:g} mm: "
+                        "it may break, warp, or not print or machine cleanly")
+    thin: Dict[float, List[float]] = {}
+    for h in dfm.get("hole_webs") or []:
+        if h["web_mm"] < max(MIN_WALL_MM, HOLE_WEB_RATIO * h["diameter"]):
+            thin.setdefault(h["diameter"], []).append(h["web_mm"])
+    for d, webs in sorted(thin.items()):
+        want = max(MIN_WALL_MM, HOLE_WEB_RATIO * d)
+        warnings.append(f"{len(webs)} hole(s) of {d:g} mm diameter have only {min(webs):g} mm of material to the "
+                        f"nearest edge or hole (aim for {want:g} mm or more): the edge may tear out or crack")
+    return warnings

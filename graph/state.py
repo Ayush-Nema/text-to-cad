@@ -35,6 +35,7 @@ class GraphState(TypedDict, total=False):
     stl_path: str
     metrics: Dict[str, Any]
     compile_failed: bool
+    dfm_warnings: List[str]  # advisory manufacturability warnings for a built part (never block it)
 
     # routing / UI
     needs_clarification: bool
