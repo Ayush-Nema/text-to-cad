@@ -10,3 +10,4 @@ output
 *.stl
 *.step
 bench/runs/
+graph.png
