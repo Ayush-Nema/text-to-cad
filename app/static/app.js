@@ -674,6 +674,7 @@ function resetPipeline(run) {
   $("#route-badge").classList.add("hidden");
   $("#timer").textContent = "";
   ["#toolbar", "#dims", "#downloads", "#viewer-busy", "#navpad"].forEach((s) => $(s).classList.add("hidden"));
+  $("#downloads").open = false;
   $("#viewer-empty h2").textContent = "Describe a part to begin";
   $("#viewer-empty p").textContent = "Each step of the pipeline shows up on the right while it runs.";
   $("#viewer-empty").classList.toggle("hidden", !!run);
@@ -732,7 +733,7 @@ async function finish(ev, run, live) {
     run.status = "ok";
     const r = run.result, m = r.metrics;
     const adj = specChanges(run.firstSpec, run.lastSpec?.spec);
-    out.innerHTML = `<div class="outcome ok"><h3>Part ready</h3><p>Built a valid solid and checked it against the spec. Download it from the bottom right of the viewer. To change it, type what to change in the prompt box on the left.</p>
+    out.innerHTML = `<div class="outcome ok"><h3>Part ready</h3><p>Built a valid solid and checked it against the spec. Download it with the download button at the top right of the viewer. To change it, type what to change in the prompt box on the left.</p>
       ${adj.length ? `<div class="adjusted"><h4>Adjusted from your request so it would build</h4><ul class="list">${adj.map(([p, a, b]) => `<li><code>${esc(p)}</code> ${esc(compact(a))} → <b>${esc(compact(b))}</b></li>`).join("")}</ul><p class="small">Not what you wanted? Retry, or describe the change differently.</p></div>` : ""}</div>`;
     $("#dims").innerHTML = ["X", "Y", "Z"].map((a, i) => `<span>${a} <b>${fmt(m.bbox_mm[i])}</b></span>`).join("") + `<span>V <b>${num(m.volume_mm3)}</b> mm³</span>`;
     $("#dl-step").href = r.files.step; $("#dl-stl").href = r.files.stl; $("#dl-py").href = r.files.design;
@@ -969,6 +970,8 @@ $("#clear-history").onclick = () => {
   runs = runs.filter((r) => r.status === "run"); save(); renderHistory(); };
 
 document.addEventListener("click", (e) => {
+  const dl = $("#downloads");
+  if (dl.open && (!dl.contains(e.target) || e.target.closest(".dl-menu a"))) dl.open = false;
   const t = e.target.closest("button, a");
   if (!t) return;
   if (t.dataset.toggle) { togglePanel(t.dataset.toggle); return; }
@@ -1036,6 +1039,7 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "Escape" && $("#downloads").open) { $("#downloads").open = false; $("#downloads summary").focus(); return; }
   const k = e.key.toLowerCase();
   const views = { i: "iso", t: "top", f: "front", r: "right" };
   if (views[k]) setView(views[k]);

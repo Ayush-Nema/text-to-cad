@@ -124,11 +124,14 @@
         <svg class="nav-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg>
       </button>
     </div>
-    <div class="downloads hidden" id="downloads">
-      <a id="dl-step" class="btn primary" download title="Download STEP"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>STEP</a>
-      <a id="dl-stl" class="btn" download>STL</a>
-      <a id="dl-py" class="btn" download>.py</a>
-    </div>
+    <details class="downloads hidden" id="downloads">
+      <summary class="btn primary" title="Download" aria-label="Download"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg></summary>
+      <div class="dl-menu">
+        <a id="dl-step" download><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></svg><span>STEP<small>CAD solid</small></span></a>
+        <a id="dl-stl" download><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3L3 19h18zM12 3l-3 16M12 3l3 16"/></svg><span>STL<small>Mesh for printing</small></span></a>
+        <a id="dl-py" download><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/></svg><span>.py<small>CadQuery source</small></span></a>
+      </div>
+    </details>
   </section>
 
   <!-- Right: pipeline -->

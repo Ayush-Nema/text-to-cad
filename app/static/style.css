@@ -192,7 +192,15 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line-2); border-bottom-wid
 .zoom button { height: 30px; }
 .navhint { margin: 0; font-size: 11px; line-height: 1.4; color: var(--muted); text-align: center; }
 .navhint kbd { font-size: 10px; }
-.downloads { position: absolute; right: 16px; top: 16px; display: flex; gap: 6px; }
+.downloads { position: absolute; right: 16px; top: 16px; }
+.downloads > summary { list-style: none; width: 34px; padding: 0; }
+.downloads > summary::-webkit-details-marker { display: none; }
+.downloads svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.dl-menu { position: absolute; right: 0; top: 40px; min-width: 190px; padding: 4px; border-radius: 10px; background: #14171cf2; border: 1px solid var(--line); backdrop-filter: blur(6px); display: flex; flex-direction: column; gap: 2px; animation: in .15s ease-out; }
+.dl-menu a { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 6px; color: var(--text); text-decoration: none; font-size: 13px; font-weight: 550; }
+.dl-menu a:hover, .dl-menu a:focus-visible { background: var(--panel-2); }
+.dl-menu a svg { color: var(--accent); }
+.dl-menu small { display: block; font-size: 11px; font-weight: 400; color: var(--muted); }
 
 /* Pipeline */
 .pipe-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
