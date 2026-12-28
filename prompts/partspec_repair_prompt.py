@@ -32,8 +32,10 @@ Your job:
   only if it misreads the user's request.
 - If a CADCompileError surfaces (path="compile" in validation_errors), the geometry was rejected by CadQuery itself —
   often because of an invalid combination of features (e.g. fillet larger than adjacent edge, hole bigger than face,
-  pattern offsets out of part). Reduce the offending parameter or remove the feature; do not change the base type
-  unless absolutely necessary.
+  pattern offsets out of part). Fix the offending parameter; do not change the base type unless absolutely necessary.
+- NEVER delete a feature the user asked for (or reduce a pattern's count) just to make an error go away: a part
+  missing a requested feature passes the checks but is wrong. If a requested feature cannot fit, keep it and add a
+  blocking clarification that says so.
 - Preserve schema_version, units, part_name, base type, and existing features whenever possible.
 
 If errors indicate a contradiction that cannot be fixed without changing meaning, add a blocking clarification in

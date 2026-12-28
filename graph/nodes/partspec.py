@@ -189,6 +189,9 @@ class PocketRect(BaseModel):
     size: Position2  # {x, y}
     depth: float
     corner_radius: float = 0.0
+    # Copies of the pocket: centers = position + each pattern point (e.g. linear for a row of slots).
+    # Every copy keeps the same orientation.
+    pattern: PatternSpec = Field(default_factory=PatternSingle)
 
 
 FeatureSpec = Union[
@@ -266,7 +269,17 @@ class Advice(BaseModel):
     suggestions: List[Suggestion] = Field(default_factory=list, description="2-3 prompts likely to succeed")
 
 
-class DesignCode(BaseModel):
-    """Structured output of the general-path code generator."""
-    code: str = Field(description="Complete Python module: imports (cadquery/math only) and a top-level "
-                                  "build() -> cq.Workplane returning one solid. No __main__ block.")
+class BuildStep(BaseModel):
+    label: str = Field(description="2-6 words naming what the step makes, e.g. 'corner screw bosses'")
+    op: Literal["add", "cut", "modify"] = Field(
+        description="add: adds material (volume must grow); cut: removes material (volume must shrink); "
+                    "modify: reshapes without a fixed direction (shell, fillet, chamfer, mirror)")
+    code: str = Field(description="CadQuery statements (no imports, no def build) that leave the whole current "
+                                  "solid in the variable `part`. Variables from earlier steps can be used.")
+
+
+class BuildPlan(BaseModel):
+    """Structured output of the general-path code generator: an ordered feature tree."""
+    from_step: int = Field(1, description="1-based: earlier steps of the existing plan are kept as they are; "
+                                          "this step and the ones after it are replaced by `steps`. 1 = new plan.")
+    steps: List[BuildStep] = Field(description="The steps from from_step to the end, in build order")

@@ -2,20 +2,33 @@ from __future__ import annotations
 
 import json
 import re
+import textwrap
 from typing import Any, List, Optional, Tuple
 
 from pydantic import ValidationError
 
-from graph.nodes.compiler import CADCompileError, emit_design, with_main_block
+from graph.nodes.compiler import CADCompileError, emit_design
 from graph.nodes.diagnose import explain
 from graph.nodes.executor import run_design, verify_metrics
-from graph.nodes.partspec import Advice, DesignCode, PartSpec
+from graph.nodes.partspec import Advice, BuildPlan, PartSpec
+from graph.nodes.steps import merge_steps, render_steps, steps_from_code
 from graph.state import GraphState
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage, AIMessage
 from prompts import advise_prompt, codegen_prompt, partspec_prompt, partspec_repair_prompt
 
 SPEC_RETRIES = 5
+# Some models (gpt-5.4-mini) ask the user to approve the GENERAL route. Routes are internal, so such a
+# question is re-asked once with this nudge instead of being shown.
+_ROUTE_Q = re.compile(r"\b(general|spec)\b[\w\s()-]{0,25}\b(route|feature|geometry|path)", re.I)
+ROUTE_NUDGE = ("Routes are internal and the user never sees them. Do not ask about routes or for permission to use "
+               "one: choose SPEC or GENERAL yourself and return the complete PartSpec. Keep a clarification only if a "
+               "needed dimension or fact is missing or conflicting, or the request is out of scope (REFUSE).")
+
+
+def _asks_about_route(result: PartSpec) -> bool:
+    blocking = [c for c in result.clarifications_needed if c.blocking]
+    return bool(blocking) and all(_ROUTE_Q.search(c.question) for c in blocking)
 
 
 def latest_human_text(messages: List[BaseMessage]) -> str:
@@ -85,6 +98,9 @@ def make_generate_partspec_node(llm: BaseChatModel):
                 ("human", request),
             ]
         result, last_error = _invoke_spec(structured_llm, llm_messages)
+        if result is not None and _asks_about_route(result):
+            retry, _ = _invoke_spec(structured_llm, llm_messages + [("human", ROUTE_NUDGE)])
+            result = retry or result
 
         if result is None:
             new_state: GraphState = dict(state)
@@ -122,18 +138,21 @@ def make_compile_export_node(out_dir: str):
         part = safe_part_name(spec.get("part_name"))
 
         new_state: GraphState = dict(state)
+        new_state["failed_step"], new_state["step_results"] = None, None
         try:
             if spec.get("general_geometry"):
-                code = state.get("design_code")
-                if not code:
-                    raise CADCompileError("no design code was generated")
-                source = with_main_block(code, part)
+                steps = state.get("build_steps")
+                if not steps:
+                    raise CADCompileError("no build steps were generated")
+                metrics = run_design(render_steps(part, steps), out_dir, part, steps=steps)
+                new_state["step_results"] = metrics.get("steps")
             else:
-                source = emit_design({**spec, "part_name": part})
-            metrics = run_design(source, out_dir, part)
+                metrics = run_design(emit_design({**spec, "part_name": part}), out_dir, part)
             problems = verify_metrics(metrics, spec)
         except CADCompileError as e:
             metrics, problems = None, [str(e)]
+            details = getattr(e, "details", None) or {}
+            new_state["failed_step"], new_state["step_results"] = details.get("failed_step"), details.get("steps")
 
         if problems:
             # Replace (not append) so the repair node sees only the latest failure.
@@ -165,28 +184,39 @@ def _spec_source(spec: dict) -> Optional[str]:
         return None
 
 
+def _numbered(steps: List[dict]) -> List[dict]:
+    return [{"step": i, **s} for i, s in enumerate(steps, 1)]
+
+
 def make_codegen_node(llm: BaseChatModel):
-    """General path: the LLM writes the CadQuery build() module. Called again with
-    the previous code + errors when execution or verification fails."""
-    structured_llm = _structured_llm(llm, DesignCode)
+    """General path: the LLM writes the part as ordered build steps. On a retry it sees the steps,
+    what each one measured and which one failed, and rewrites only from the step it chooses on;
+    on a refinement it edits or extends the existing part's steps the same way."""
+    structured_llm = _structured_llm(llm, BuildPlan)
 
     def _node(state: GraphState) -> GraphState:
         spec = state["parts_spec"]
-        previous = state.get("design_code")
+        previous = state.get("build_steps")
+        failed = state.get("failed_step")
         payload = {
             "user_request": latest_human_text(state.get("messages", [])),
             "units": spec.get("units", "mm"),
             "design_notes": spec.get("design_notes", ""),
             "checks": spec.get("checks", {}),
         }
+        kept: List[dict] = []
         if previous:
-            payload["previous_code"] = previous
+            kept = previous
+            payload["previous_steps"] = _numbered(previous)
+            payload["step_results"] = state.get("step_results")
+            payload["failed_step"] = failed
             payload["errors"] = [e["message"] + (f" ({e['hint']})" if e.get("hint") else "")
                                  for e in state.get("validation_errors") or []]
-        elif state.get("base_spec"):  # refinement: modify the code of the part being changed
-            base_code = state.get("base_code") or _spec_source(state["base_spec"])
-            if base_code:
-                payload["base_code"] = base_code
+        elif state.get("base_spec"):  # refinement: keep or edit the steps of the part being changed
+            kept = state.get("base_steps") or steps_from_code(
+                state.get("base_code") or _spec_source(state["base_spec"]) or "") or []
+            if kept:
+                payload["base_steps"] = _numbered(kept)
         llm_messages = [
             ("system", codegen_prompt.CODEGEN_SYSTEM_PROMPT),
             ("human", json.dumps(payload, sort_keys=True)),
@@ -195,7 +225,10 @@ def make_codegen_node(llm: BaseChatModel):
 
         new_state: GraphState = dict(state)
         if result is not None:
-            new_state["design_code"] = result.code
+            new = [{"label": s.label, "op": s.op, "code": textwrap.dedent(s.code).strip()} for s in result.steps]
+            steps = merge_steps(kept, new, result.from_step if kept else 1, failed if previous else None)
+            new_state["build_steps"] = steps
+            new_state["design_code"] = render_steps(safe_part_name(spec.get("part_name")), steps)
         if previous:  # a retry counts against the shared repair budget
             new_state["repair_attempts"] = int(state.get("repair_attempts", 0)) + 1
         return new_state

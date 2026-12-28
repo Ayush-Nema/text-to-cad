@@ -13,7 +13,7 @@ import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from graph.nodes.compiler import CADCompileError, base_bbox, mm_scale
 
@@ -56,20 +56,27 @@ def check_source(source: str) -> List[str]:
     return problems
 
 
-def run_design(source: str, out_dir: str, part_name: str) -> Dict[str, Any]:
+def run_design(source: str, out_dir: str, part_name: str, steps: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     """Write <out_dir>/<part_name>.py, execute it, export STEP + STL next to it.
-    Returns the runner's metrics plus design_path; raises CADCompileError on any failure."""
+    With steps (rendered into source by render_steps), the runner executes them one by one instead.
+    Returns the runner's metrics plus design_path; raises CADCompileError on any failure, with the
+    runner's result (failed_step, per-step results) on .details when it got that far."""
     out = Path(out_dir).resolve()
     out.mkdir(parents=True, exist_ok=True)
     design = out / f"{part_name}.py"
     design.write_text(source)
+    extra = []
+    if steps is not None:
+        steps_file = out / f"{part_name}.steps.json"
+        steps_file.write_text(json.dumps(steps, indent=1))
+        extra = [str(steps_file)]
 
     problems = check_source(source)
     if problems:
         raise CADCompileError("; ".join(problems))
     try:
         proc = subprocess.run(
-            [sys.executable, "-I", str(RUNNER), str(design), str(out), part_name],
+            [sys.executable, "-I", str(RUNNER), str(design), str(out), part_name, *extra],
             cwd=out, capture_output=True, text=True, timeout=TIMEOUT_S,
         )
     except subprocess.TimeoutExpired:
@@ -79,7 +86,9 @@ def run_design(source: str, out_dir: str, part_name: str) -> Dict[str, Any]:
     except (IndexError, json.JSONDecodeError):
         raise CADCompileError(f"design runner crashed: {proc.stderr.strip()[-500:]}")
     if not result["ok"]:
-        raise CADCompileError(result["error"])
+        err = CADCompileError(result["error"])
+        err.details = result
+        raise err
     return {**result, "design_path": str(design)}
 
 

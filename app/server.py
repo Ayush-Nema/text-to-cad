@@ -20,23 +20,26 @@ from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field
 
 from graph.graph import build_graph
+from graph.nodes.partspec import BuildStep
 
 load_dotenv()
 
 ROOT = Path(__file__).resolve().parent
 RUNS = ROOT.parent / "output" / "runs"
-ALLOWED_MODELS = {"gpt-4.1-mini", "gpt-4.1", "gpt-4o-mini", "gpt-4o"}
+# Keep in step with the model <select> in static/index.html. Pricier models (gpt-5.2+, *-pro) are left out on purpose.
+ALLOWED_MODELS = {"gpt-5.4-mini", "gpt-5.4-nano", "gpt-4.1-mini", "gpt-4.1", "gpt-4o-mini", "gpt-4o"}
 
 app = FastAPI(title="text-to-cad")
 
 
 class GenerateRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=4000)
-    model: str = "gpt-4.1-mini"
+    model: str = "gpt-5.4-mini"
     seed: int = 0
     # Refinement: the part being changed, echoed back from that run's `done` event.
     base_spec: dict | None = None
     base_code: str | None = Field(None, max_length=100_000)
+    base_steps: list[BuildStep] | None = Field(None, max_length=60)  # general-route parts: their feature tree
 
 
 def _file_url(run_id: str, path: str | None) -> str | None:
@@ -61,14 +64,17 @@ def _step_payload(node: str, out: dict, run_id: str) -> dict:
     if node == "validate":
         return {"is_valid": bool(out.get("is_valid")), "errors": out.get("validation_errors") or []}
     if node == "codegen":
-        return {"code": out.get("design_code"), "attempt": out.get("repair_attempts", 0)}
+        steps = out.get("build_steps") or []
+        return {"code": out.get("design_code"), "attempt": out.get("repair_attempts", 0),
+                "steps": [{"label": s["label"], "op": s["op"]} for s in steps]}
     if node == "compile":
+        trace = {"step_results": out.get("step_results"), "failed_step": out.get("failed_step")}
         if out.get("compile_failed"):
-            return {"ok": False, "errors": out.get("validation_errors") or []}
+            return {"ok": False, "errors": out.get("validation_errors") or [], **trace}
         m = out.get("metrics") or {}
         design = m.get("design_path")
         return {
-            "ok": True,
+            "ok": True, **trace,
             "metrics": {k: m.get(k) for k in ("bbox_mm", "volume_mm3", "n_solids", "is_valid")},
             "source": Path(design).read_text() if design else None,
             "files": {k: _file_url(run_id, m.get(f"{k}_path")) for k in ("stl", "step", "design", "faces")},
@@ -82,6 +88,8 @@ def _initial_state(req: GenerateRequest) -> dict:
         state["base_spec"] = req.base_spec
         if req.base_code:
             state["base_code"] = req.base_code
+        if req.base_steps:
+            state["base_steps"] = [s.model_dump() for s in req.base_steps]
     return state
 
 
@@ -108,7 +116,8 @@ def _run_graph(req: GenerateRequest, run_id: str, emit) -> None:
                   "data": _step_payload(ev["name"], out, run_id)})
         emit({"type": "done", "ok": bool(final.get("stl_path")),
               "needs_clarification": bool(final.get("needs_clarification")),
-              "spec": final.get("parts_spec"), "code": final.get("design_code")})
+              "spec": final.get("parts_spec"), "code": final.get("design_code"),
+              "steps": final.get("build_steps") if (final.get("parts_spec") or {}).get("general_geometry") else None})
     except Exception as e:  # noqa: BLE001 - surface any failure (bad API key, network) to the UI
         emit({"type": "error", "message": f"{type(e).__name__}: {e}"})
 

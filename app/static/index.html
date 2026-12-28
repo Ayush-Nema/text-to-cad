@@ -16,15 +16,25 @@
 <header class="topbar">
   <div class="brand"><span class="mark" aria-hidden="true"></span>text&#8209;to&#8209;cad</div>
   <div class="top-actions">
-    <label class="select">
-      <span class="sr-only">Model</span>
-      <select id="model">
-        <option value="gpt-4.1-mini">gpt-4.1-mini</option>
-        <option value="gpt-4.1">gpt-4.1</option>
-        <option value="gpt-4o-mini">gpt-4o-mini</option>
-        <option value="gpt-4o">gpt-4o</option>
-      </select>
-    </label>
+    <!-- The hidden <select> holds the chosen model; #modelpick is the visible menu built from its options. -->
+    <select id="model" class="sr-only" tabindex="-1" aria-hidden="true">
+      <optgroup label="Recommended">
+        <option value="gpt-5.4-mini" data-cost="2" data-price="$0.75 / $4.50" data-desc="Best results for the price; handles multi-feature parts" selected>gpt-5.4-mini</option>
+      </optgroup>
+      <optgroup label="Cheaper">
+        <option value="gpt-5.4-nano" data-cost="1" data-price="$0.20 / $1.25" data-desc="Cheapest; fine for simple parts, asks questions more often">gpt-5.4-nano</option>
+        <option value="gpt-4o-mini" data-cost="1" data-price="$0.15 / $0.60" data-desc="Older and cheap; simple parts only">gpt-4o-mini</option>
+        <option value="gpt-4.1-mini" data-cost="1" data-price="$0.40 / $1.60" data-desc="Previous default; weaker on complex parts">gpt-4.1-mini</option>
+      </optgroup>
+      <optgroup label="Older, pricier">
+        <option value="gpt-4.1" data-cost="3" data-price="$2 / $8" data-desc="Costs more than gpt-5.4-mini without better results here">gpt-4.1</option>
+        <option value="gpt-4o" data-cost="3" data-price="$2.50 / $10" data-desc="Highest price in this list">gpt-4o</option>
+      </optgroup>
+    </select>
+    <details class="modelsel" id="modelpick">
+      <summary title="Choose the AI model" aria-label="AI model"><span class="ms-k">Model</span><span id="ms-cur"></span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></summary>
+      <div class="ms-menu" role="menu" id="ms-menu"></div>
+    </details>
     <button id="new-btn" class="btn ghost" title="New part (Esc)">＋ New</button>
   </div>
 </header>
@@ -76,10 +86,15 @@
     </div>
     <div class="viewer-busy hidden" id="viewer-busy"><span class="spinner"></span><span id="busy-text">Working…</span></div>
     <div class="toolbar hidden" id="toolbar">
-      <button data-view="iso" title="Isometric (I)">Iso</button>
-      <button data-view="top" title="Top (T)">Top</button>
-      <button data-view="front" title="Front (F)">Front</button>
-      <button data-view="right" title="Right (R)">Right</button>
+      <details class="viewsel" id="viewsel">
+        <summary title="Camera view (I / T / F / R)" aria-label="Camera view"><span id="view-cur"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></svg><span>Isometric</span></span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></summary>
+        <div class="view-menu" role="menu">
+        <button type="button" data-view="iso" role="menuitem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></svg><span>Isometric</span><kbd>I</kbd></button>
+        <button type="button" data-view="top" role="menuitem"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="f" d="M12 3l8 4.5-8 4.5-8-4.5z"/><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></svg><span>Top</span><kbd>T</kbd></button>
+        <button type="button" data-view="front" role="menuitem"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="f" d="M4 7.5l8 4.5v9l-8-4.5z"/><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></svg><span>Front</span><kbd>F</kbd></button>
+        <button type="button" data-view="right" role="menuitem"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="f" d="M20 7.5l-8 4.5v9l8-4.5z"/><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></svg><span>Right</span><kbd>R</kbd></button>
+        </div>
+      </details>
       <span class="sep"></span>
       <button id="t-edges" class="on" title="Edges (E)">Edges</button>
       <button id="t-wire" title="Wireframe (W)">Wire</button>

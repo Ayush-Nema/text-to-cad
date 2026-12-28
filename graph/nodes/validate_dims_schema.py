@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any, Dict, List
 
 from graph.nodes.compiler import (
-    SUPPORTED_BASES, CADCompileError, base_bbox, pattern_points, polygon_area,
+    SUPPORTED_BASES, CADCompileError, base_bbox, pattern_points, pocket_centers, polygon_area,
 )
 
 
@@ -204,6 +204,24 @@ def make_validate_partspec_node():
         bx, by, bz = base_bbox(base)
         if bx <= 0 or by <= 0 or bz <= 0:
             _add_err(errs, "base", "Base bounding box invalid; cannot validate feature placement.", severity="warning")
+        # Spec-route features only remove material and never change the base's outer extents, so the finished
+        # part's bbox IS the base's. Compared sorted, like verify_metrics (any axis order).
+        if exp and bx > 0:
+            e_s = sorted(float(exp.get(k) or 0) for k in "xyz")
+            b_s = sorted((bx, by, bz))
+            fmt3 = lambda v: " x ".join(f"{a:g}" for a in v)  # noqa: E731
+            if any(e > b * 1.01 + 0.1 for e, b in zip(e_s, b_s)):
+                _add_err(errs, "general_geometry",
+                         f"checks.expected_bbox ({fmt3(e_s)}) is larger than the base ({fmt3(b_s)}), but spec-route "
+                         "features only remove material. Raised parts (walls, uprights, ribs, gussets, bosses, hubs) "
+                         "need the GENERAL route: set general_geometry=true, base=null, features=[], and describe the "
+                         "whole part in design_notes.")
+            elif any(e < b * 0.99 - 0.1 for e, b in zip(e_s, b_s)):
+                _add_err(errs, "checks.expected_bbox",
+                         f"checks.expected_bbox ({fmt3(e_s)}) is smaller than the base ({fmt3(b_s)}). Spec-route "
+                         "features never shrink the base's outer size, so one of them is wrong: re-read the request "
+                         "and fix the base or expected_bbox (e.g. a hexagon 20 mm across flats is 23.09 mm across "
+                         "corners).")
 
         # Best-effort outer radius for cut_annular_sector (box: half the larger side, as an upper bound).
         rim_rmax = max(bx, by) / 2 if btype in ("revolve_profile", "cylinder", "box") else 0.0
@@ -329,14 +347,27 @@ def make_validate_partspec_node():
                 if cr > 0 and 2 * cr >= min(sx, sy):
                     _add_err(errs, f"{path_base}.corner_radius", f"{prefix}: corner_radius too large for pocket")
 
-                # Pocket placement within face (box check)
-                pos = f.get("position", {"x": 0, "y": 0}) or {"x": 0, "y": 0}
-                px, py = float(pos.get("x", 0)), float(pos.get("y", 0))
+                # Placement of the pocket and each pattern copy within the face (box check)
+                try:
+                    centers = pocket_centers(f, (bx, by, bz), 1.0)
+                except CADCompileError as e:
+                    _add_err(errs, f"{path_base}.pattern", f"{prefix}: {e}")
+                    centers = []
+                patterned = (f.get("pattern") or {}).get("type", "single") != "single"
+                hint = (" The pattern is already centered on `position`: for a row centered on the face, set "
+                        "position to (0, 0) and only count/spacing in the pattern." if patterned else "")
                 if btype == "box" and bx > 0 and by > 0:
-                    if abs(px) + sx / 2 > bx / 2:
-                        _add_err(errs, f"{path_base}.position.x", f"{prefix}: pocket exceeds X bounds")
-                    if abs(py) + sy / 2 > by / 2:
-                        _add_err(errs, f"{path_base}.position.y", f"{prefix}: pocket exceeds Y bounds")
+                    for px, py in centers:
+                        if abs(px) + sx / 2 > bx / 2 + 1e-9:
+                            _add_err(errs, f"{path_base}.position.x", f"{prefix}: pocket at x={px:g} exceeds X bounds.{hint}")
+                        if abs(py) + sy / 2 > by / 2 + 1e-9:
+                            _add_err(errs, f"{path_base}.position.y", f"{prefix}: pocket at y={py:g} exceeds Y bounds.{hint}")
+                if len(centers) > 1:  # copies must not merge into one wider cut
+                    cs = sorted(centers)
+                    for (x1, y1), (x2, y2) in zip(cs, cs[1:]):
+                        if abs(x2 - x1) < sx and abs(y2 - y1) < sy:
+                            _add_err(errs, f"{path_base}.pattern", f"{prefix}: pattern copies overlap; increase spacing")
+                            break
 
             elif ftype == "fillet":
                 r = float(f.get("radius", 0))

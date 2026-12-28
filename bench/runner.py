@@ -65,6 +65,7 @@ class CaseResult:
     needs_clarification: bool
     unsupported_aspects: List[str]
     error: Optional[str] = None
+    last_errors: List[str] = field(default_factory=list)  # the final failure, for triage
 
 
 @dataclass
@@ -275,6 +276,7 @@ def _result(
                                   or state.get("clarification_questions")),
         unsupported_aspects=list(state.get("unsupported_aspects") or []),
         error=error,
+        last_errors=[] if passed else [e.get("message", "")[:400] for e in state.get("validation_errors") or []],
     )
 
 
@@ -293,7 +295,7 @@ def _run_one_case(case: Dict[str, Any], graph, model: str, seed: int) -> CaseRes
 def run(models: List[str], seeds: List[int], case_filter: Optional[str]) -> List[ModelRun]:
     cases = _load_cases()
     if case_filter:
-        cases = [c for c in cases if c["id"] == case_filter]
+        cases = [c for c in cases if c["id"] == case_filter or c["id"].startswith(case_filter)]  # id or id prefix
         if not cases:
             print(f"No case with id={case_filter!r}; aborting.")
             sys.exit(1)
@@ -328,11 +330,11 @@ def run(models: List[str], seeds: List[int], case_filter: Optional[str]) -> List
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__.strip().splitlines()[0])
-    p.add_argument("--models", default="gpt-4.1-mini",
-                   help="Comma-separated list of OpenAI chat models (default: gpt-4.1-mini)")
+    p.add_argument("--models", default="gpt-5.4-mini",
+                   help="Comma-separated list of OpenAI chat models (default: gpt-5.4-mini)")
     p.add_argument("--seeds", default="0",
                    help="Comma-separated list of seeds (default: 0)")
-    p.add_argument("--case", default=None, help="Run a single case by id")
+    p.add_argument("--case", default=None, help="Run one case by id, or every case whose id starts with this (e.g. hard_)")
     p.add_argument("--no-report", action="store_true",
                    help="Skip generating bench/runs/latest_report.md")
     return p.parse_args()
