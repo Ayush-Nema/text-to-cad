@@ -26,6 +26,53 @@ def _error_label(design: Path, exc: BaseException) -> str:
     return f"[line {frames[-1].lineno}] "
 
 
+def _r(v, n=4):
+    return [round(c, n) for c in (v.x, v.y, v.z)] if hasattr(v, "x") else round(v, n)
+
+
+def _surface_info(face: cq.Face) -> dict:
+    """Exact B-rep surface type and its defining dimensions, for the UI's face inspector."""
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.GeomAbs import GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Plane, GeomAbs_Sphere, GeomAbs_Torus
+
+    info: dict = {"type": face.geomType().lower(), "area": _r(face.Area()), "center": _r(face.Center())}
+    s = BRepAdaptor_Surface(face.wrapped)
+    t = s.GetType()
+    d = lambda ax: _r(cq.Vector(ax.Direction()))  # noqa: E731
+    if t == GeomAbs_Plane:
+        info["normal"] = _r(face.normalAt())
+    elif t == GeomAbs_Cylinder:
+        c = s.Cylinder()
+        info.update(radius=_r(c.Radius()), axis=d(c.Axis()))
+    elif t == GeomAbs_Cone:
+        c = s.Cone()
+        info.update(radius=_r(c.RefRadius()), half_angle_deg=_r(c.SemiAngle() * 57.29577951308232, 2), axis=d(c.Axis()))
+    elif t == GeomAbs_Sphere:
+        info["radius"] = _r(s.Sphere().Radius())
+    elif t == GeomAbs_Torus:
+        tor = s.Torus()
+        info.update(major_radius=_r(tor.MajorRadius()), minor_radius=_r(tor.MinorRadius()), axis=d(tor.Axis()))
+    return info
+
+
+def export_faces(shape: cq.Shape, path: Path) -> None:
+    """Per-face triangle mesh + surface info, so the viewer can pick and describe real CAD faces.
+    Triangles of face i are the contiguous range ranges[i] = [first_triangle, count]."""
+    bb = shape.BoundingBox()
+    tol = max(bb.DiagonalLength * 5e-4, 1e-3)
+    shape.mesh(tol, 0.2)  # mesh once so shared edges match between faces
+    positions, indices, ranges, faces = [], [], [], []
+    for f in shape.Faces():
+        verts, tris = f.tessellate(tol, 0.2)  # reuses the mesh above
+        base = len(positions) // 3
+        ranges.append([len(indices) // 3, len(tris)])
+        positions += [round(c, 4) for v in verts for c in (v.x, v.y, v.z)]
+        indices += [base + i for t in tris for i in t]
+        faces.append(_surface_info(f))
+    path.write_text(json.dumps({"faces": faces, "ranges": ranges, "positions": positions, "indices": indices},
+                               separators=(",", ":")))
+
+
 def main(design: Path, out_dir: Path, part_name: str) -> dict:
     try:
         # run_name != "__main__", so the design file's own export block doesn't run.
@@ -36,8 +83,14 @@ def main(design: Path, out_dir: Path, part_name: str) -> dict:
         step, stl = out_dir / f"{part_name}.step", out_dir / f"{part_name}.stl"
         cq.exporters.export(shape, str(step))
         cq.exporters.export(shape, str(stl))
+        faces = out_dir / f"{part_name}.faces.json"
+        try:
+            export_faces(shape, faces)
+        except Exception:  # noqa: BLE001 - optional viewer data; never fail a good build over it
+            faces = None
         bb = shape.BoundingBox()
         return {
+            "faces_path": str(faces) if faces else None,
             "ok": True,
             "step_path": str(step),
             "stl_path": str(stl),

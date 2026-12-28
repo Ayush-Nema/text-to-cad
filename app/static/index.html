@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>text-to-cad</title>
+<link rel="stylesheet" href="/style.css">
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="mark" aria-hidden="true"></span>text&#8209;to&#8209;cad</div>
+  <div class="top-actions">
+    <label class="select">
+      <span class="sr-only">Model</span>
+      <select id="model">
+        <option value="gpt-4.1-mini">gpt-4.1-mini</option>
+        <option value="gpt-4.1">gpt-4.1</option>
+        <option value="gpt-4o-mini">gpt-4o-mini</option>
+        <option value="gpt-4o">gpt-4o</option>
+      </select>
+    </label>
+    <button id="new-btn" class="btn ghost" title="New part (Esc)">＋ New</button>
+  </div>
+</header>
+
+<main class="layout" id="layout">
+  <!-- Left: prompt + history -->
+  <aside class="panel left" id="panel-left">
+    <button class="rail" data-toggle="left" aria-expanded="false" aria-controls="left-body" title="Show prompt panel ([)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg><span class="rail-label">Prompt &amp; examples</span></button>
+    <div class="panel-top"><span class="panel-title">Create</span>
+  <button class="collapse-btn" data-toggle="left" aria-expanded="true" aria-controls="left-body" title="Hide panel ([)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button></div>
+    <div class="panel-body" id="left-body">
+    <form id="prompt-form" class="composer">
+      <label for="prompt" class="label">Describe a part</label>
+      <textarea id="prompt" rows="5" placeholder="e.g. A 60×40×8 mm mounting plate with four M4 through holes 5 mm from each edge and 1 mm fillets on vertical edges"></textarea>
+      <div class="composer-foot">
+        <span class="hint"><kbd>⌘</kbd><kbd>↵</kbd> to generate</span>
+        <button id="go" class="btn primary" type="submit">Generate</button>
+      </div>
+    </form>
+
+    <section class="examples" id="examples">
+      <div class="label">Try an example</div>
+      <div class="ex-cats" id="ex-cats" role="tablist" aria-label="Example categories"></div>
+      <div class="ex-list" id="ex-list" role="tabpanel"></div>
+    </section>
+
+    <section class="history">
+      <div class="label row">History <button id="clear-history" class="link" type="button">Clear</button></div>
+      <ul id="history-list"></ul>
+      <p id="history-empty" class="muted small">Parts you generate appear here.</p>
+    </section>
+    </div>
+  </aside>
+
+  <!-- Center: viewer -->
+  <section class="viewer-wrap">
+    <div id="viewer" aria-label="3D model viewer"></div>
+    <div class="viewer-empty" id="viewer-empty">
+      <div class="iso" aria-hidden="true"><i></i><i></i><i></i></div>
+      <h2>Describe a part to begin</h2>
+      <p>Each step of the pipeline shows up on the right while it runs.</p>
+    </div>
+    <div class="viewer-busy hidden" id="viewer-busy"><span class="spinner"></span><span id="busy-text">Working…</span></div>
+    <div class="toolbar hidden" id="toolbar">
+      <button data-view="iso" title="Isometric (I)">Iso</button>
+      <button data-view="top" title="Top (T)">Top</button>
+      <button data-view="front" title="Front (F)">Front</button>
+      <button data-view="right" title="Right (R)">Right</button>
+      <span class="sep"></span>
+      <button id="t-edges" class="on" title="Edges (E)">Edges</button>
+      <button id="t-wire" title="Wireframe (W)">Wire</button>
+      <button id="t-grid" class="on" title="Grid (G)">Grid</button>
+      <button id="t-inspect" title="Inspect faces on hover (H)" aria-pressed="true" disabled>Inspect</button>
+      <label class="tsel" title="Lighting (L cycles)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+        <span class="sr-only">Lighting</span>
+        <select id="t-light">
+          <option value="studio">Studio</option>
+          <option value="soft">Soft</option>
+          <option value="dramatic">Dramatic</option>
+          <option value="sunset">Sunset</option>
+          <option value="metal">Metal</option>
+          <option value="clay">Clay</option>
+          <option value="technical">Technical</option>
+        </select>
+      </label>
+    </div>
+    <div class="dims hidden" id="dims"></div>
+    <div class="face-card hidden" id="face-card" role="status" aria-live="polite"></div>
+    <div class="navpad hidden collapsed" id="navpad" role="group" aria-label="View navigation">
+      <div class="navpad-body" id="navpad-body"><div class="navpad-inner">
+      <div class="seg" role="radiogroup" aria-label="Drag mode">
+        <button id="t-rotate" class="on" role="radio" aria-checked="true" title="Rotate mode (P)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5"/></svg><span>Rotate</span></button>
+        <button id="t-pan" role="radio" aria-checked="false" title="Pan mode (P)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/></svg><span>Pan</span></button>
+      </div>
+      <div class="globe-wrap">
+        <canvas id="globe" width="132" height="132" aria-label="Orientation globe: drag to rotate the view, click an axis to snap to it, double-click to fit" role="img"></canvas>
+      </div>
+      <div class="zoom">
+        <button data-nav="out" aria-label="Zoom out" title="Zoom out (−)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+        <button data-nav="fit" aria-label="Fit to view" title="Fit part in view (0)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+        <button data-nav="in" aria-label="Zoom in" title="Zoom in (+)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg></button>
+      </div>
+      <p class="navhint" id="navhint"></p>
+      </div></div>
+      <button id="nav-toggle" class="nav-toggle" aria-expanded="false" aria-controls="navpad-body" title="Show rotate / pan controls (N)">
+        <svg viewBox="0 0 24 24" aria-hidden="true" id="nav-mode-icon"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5"/></svg>
+        <span class="nav-label">Navigate</span><span class="nav-mode" id="nav-mode">Rotate</span>
+        <svg class="nav-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg>
+      </button>
+    </div>
+    <div class="downloads hidden" id="downloads">
+      <a id="dl-step" class="btn primary" download title="Download STEP"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>STEP</a>
+      <a id="dl-stl" class="btn" download>STL</a>
+      <a id="dl-py" class="btn" download>.py</a>
+    </div>
+  </section>
+
+  <!-- Right: pipeline -->
+  <aside class="panel right" id="panel-right">
+    <button class="rail" data-toggle="right" aria-expanded="false" aria-controls="right-body" title="Show pipeline panel (])"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg><span class="dot" id="rail-status"></span><span class="rail-label">Pipeline</span></button>
+    <div class="panel-top"><button class="collapse-btn" data-toggle="right" aria-expanded="true" aria-controls="right-body" title="Hide panel (])"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button><span class="panel-title">Pipeline</span><div class="pipe-meta"><span id="route-badge" class="badge hidden"></span><span id="timer" class="mono muted"></span></div></div>
+    <div class="panel-body" id="right-body">
+    <div class="pipe-head"><div id="run-title" class="run-title muted">No run yet</div></div>
+    <ol id="steps" class="steps"></ol>
+    <div id="outcome"></div>
+    </div>
+  </aside>
+</main>
+
+<script type="module" src="/app.js"></script>
+</body>
+</html>

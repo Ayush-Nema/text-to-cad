@@ -37,3 +37,10 @@ uv add --dev package_name
 ```commandline
 uv add --goup group_name ruff
 ```
+# Web UI
+
+```commandline
+uv run uvicorn app.server:app --port 8000
+```
+
+Open http://localhost:8000. Every pipeline step (spec, validate, repair, codegen, compile) streams into the right-hand panel as it runs; the built part opens in the 3D viewer with STEP/STL/.py downloads. Run files land in `output/runs/<id>/`.
