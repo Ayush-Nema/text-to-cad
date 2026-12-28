@@ -1,4 +1,4 @@
-.PHONY: help install serve start run bench test graph clean
+.PHONY: help install serve start stop run bench test graph clean
 
 PORT   ?= 8000
 MODEL  ?= gpt-5.4-mini
@@ -17,6 +17,9 @@ serve:  ## Web UI with auto-reload: make serve [PORT=8000]
 start:  ## Web UI (no reload) and open it in the browser once it's up
 	@(for i in $$(seq 60); do curl -s -o /dev/null localhost:$(PORT) && exec open http://localhost:$(PORT); sleep 0.5; done) &
 	uv run uvicorn app.server:app --port $(PORT)
+
+stop:  ## Stop the web UI started by serve/start on PORT (only this app's server, nothing else on the port)
+	@pkill -f "uvicorn app.server:app.*--port $(PORT)" && echo "Stopped the server on port $(PORT)." || echo "No server running on port $(PORT)."
 
 run:  ## CLI build: make run PROMPT="..." [MODEL=...]
 	uv run python main.py --model $(MODEL) $(if $(PROMPT),--prompt "$(PROMPT)")
