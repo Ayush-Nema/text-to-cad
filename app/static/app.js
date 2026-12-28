@@ -108,6 +108,14 @@ function resize() {
 new ResizeObserver(resize).observe(viewerEl);
 
 renderer.setAnimationLoop((t) => {
+  // Display scale can change mid-session (window moved to another monitor, browser zoom): keep both canvases sharp.
+  const pr = Math.min(devicePixelRatio, 2);
+  if (pr !== renderer.getPixelRatio()) {
+    renderer.setPixelRatio(pr);
+    gRenderer.setPixelRatio(pr);
+    gRenderer.setSize(GLOBE_PX, GLOBE_PX);
+    resize();
+  }
   if (camTween) {
     const k = Math.min(1, (t - camTween.t0) / 350), e = 1 - (1 - k) ** 3;
     camera.position.lerpVectors(camTween.from, camTween.to, e);
