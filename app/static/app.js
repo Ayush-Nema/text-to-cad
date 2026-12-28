@@ -115,6 +115,7 @@ renderer.setAnimationLoop((t) => {
   }
   controls.update();
   renderer.render(scene, camera);
+  if (!$("#navpad").classList.contains("collapsed") && model) renderGlobe();
 });
 
 function clearModel() {
@@ -298,8 +299,9 @@ function applyOpts() {
   $("#nav-mode").textContent = opts.pan ? "Pan" : "Rotate";
   $("#nav-mode-icon").innerHTML = $(opts.pan ? "#t-pan svg" : "#t-rotate svg").innerHTML;
   $("#navhint").innerHTML = opts.pan
-    ? "Drag or arrows to <b>pan</b><br>Right-drag rotates · scroll zooms"
-    : "Drag or arrows to <b>rotate</b><br>Right-drag pans · scroll zooms";
+    ? "Drag the globe or the part to <b>pan</b><br>Click an axis to snap · scroll zooms"
+    : "Drag the globe or the part to <b>rotate</b><br>Click an axis to snap · scroll zooms";
+  $("#globe").classList.toggle("pan", opts.pan);
   renderer.domElement.style.cursor = opts.pan ? "move" : "grab";
   if (!model) return;
   edges.visible = opts.edges && !opts.wire;
@@ -343,7 +345,7 @@ function frame(dir) {
 function setView(name, animate = true) {
   if (!model) return;
   // "fit" keeps the current viewing direction and re-centers/re-frames the part.
-  const dir = name === "fit" ? camera.position.clone().sub(controls.target) : new THREE.Vector3(...VIEWS[name]);
+  const dir = name === "fit" ? camera.position.clone().sub(controls.target) : new THREE.Vector3(...(Array.isArray(name) ? name : VIEWS[name]));
   const { target, position, dist } = frame(dir.normalize());
   controls.target.copy(target);
   camera.near = dist / 100; camera.far = dist * 100; camera.updateProjectionMatrix();
@@ -391,6 +393,116 @@ function nudge(dir, usePan = opts.pan, scale = 1) {
   if (usePan) pan(0.012 * x * scale, 0.012 * y * scale);
   else orbit(-0.035 * x * scale, 0.035 * y * scale); // arrow = direction the near face moves
 }
+/* Orientation globe: mirrors the camera; drag to rotate (or pan), click an axis dot to snap. */
+const GLOBE_PX = 132;
+const gRenderer = new THREE.WebGLRenderer({ canvas: $("#globe"), antialias: true, alpha: true });
+gRenderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+gRenderer.setSize(GLOBE_PX, GLOBE_PX);
+const gScene = new THREE.Scene(), gCam = new THREE.PerspectiveCamera(28, 1, 0.1, 20);
+const GLOBE_DIST = 5.4;
+{
+  // Latitude/longitude lines every 30°; the equator (XY plane) is brighter.
+  const pts = [], eq = [], seg = 64;
+  const ring = (out, f) => { for (let i = 0; i < seg; i++) out.push(f(i / seg * Math.PI * 2), f((i + 1) / seg * Math.PI * 2)); };
+  for (let lon = 0; lon < 180; lon += 30) {
+    const a = THREE.MathUtils.degToRad(lon);
+    ring(pts, (t) => new THREE.Vector3(Math.cos(t) * Math.cos(a), Math.cos(t) * Math.sin(a), Math.sin(t)));
+  }
+  for (const lat of [-60, -30, 30, 60]) {
+    const z = Math.sin(THREE.MathUtils.degToRad(lat)), r = Math.cos(THREE.MathUtils.degToRad(lat));
+    ring(pts, (t) => new THREE.Vector3(r * Math.cos(t), r * Math.sin(t), z));
+  }
+  ring(eq, (t) => new THREE.Vector3(Math.cos(t), Math.sin(t), 0));
+  const lines = new THREE.BufferGeometry().setFromPoints(pts), eqLine = new THREE.BufferGeometry().setFromPoints(eq);
+  // Back half drawn faint first; a depth-only sphere then hides it from the bright front pass.
+  const back = new THREE.LineSegments(lines, new THREE.LineBasicMaterial({ color: 0x5b6575, transparent: true, opacity: 0.16, depthTest: false }));
+  const occluder = new THREE.Mesh(new THREE.SphereGeometry(0.985, 48, 32), new THREE.MeshBasicMaterial({ colorWrite: false }));
+  const front = new THREE.LineSegments(lines, new THREE.LineBasicMaterial({ color: 0x8b94a3, transparent: true, opacity: 0.55 }));
+  const equator = new THREE.LineSegments(eqLine, new THREE.LineBasicMaterial({ color: 0x5b8cff, transparent: true, opacity: 0.8 }));
+  back.renderOrder = 0; occluder.renderOrder = 1; front.renderOrder = equator.renderOrder = 2;
+  gScene.add(back, occluder, front, equator);
+}
+const AXES = [["X", [1, 0, 0], "#ff6b6b"], ["Y", [0, 1, 0], "#3ecf8e"], ["Z", [0, 0, 1], "#5b8cff"]];
+const globeDots = [];
+function dotTexture(color, letter) {
+  const c = document.createElement("canvas"); c.width = c.height = 64;
+  const g = c.getContext("2d");
+  g.beginPath(); g.arc(32, 32, 28, 0, Math.PI * 2);
+  if (letter) { g.fillStyle = color; g.fill(); g.fillStyle = "#0d0f12"; g.font = "bold 34px -apple-system, sans-serif"; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(letter, 32, 34); }
+  else { g.fillStyle = color + "55"; g.fill(); g.lineWidth = 5; g.strokeStyle = color; g.stroke(); }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+for (const [name, v, color] of AXES) {
+  for (const sign of [1, -1]) {
+    const dir = new THREE.Vector3(...v).multiplyScalar(sign);
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: dotTexture(color, sign > 0 ? name : ""), depthTest: false, transparent: true }));
+    s.position.copy(dir).multiplyScalar(1.12);
+    s.scale.setScalar(sign > 0 ? 0.42 : 0.3);
+    s.renderOrder = 3;
+    // ±Z views get a hair of tilt so the Z-up orbit controls stay well defined.
+    s.userData = { dir, view: name === "Z" ? [0, -sign * 1e-3, sign] : dir.toArray(), label: `${sign > 0 ? "+" : "−"}${name}`, base: s.scale.x };
+    globeDots.push(s); gScene.add(s);
+  }
+  const axis = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(...v).multiplyScalar(0.92)]), new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.9 }));
+  axis.renderOrder = 2; gScene.add(axis);
+}
+let globeHover = null, globeDrag = null;
+function renderGlobe() {
+  gCam.quaternion.copy(camera.quaternion);
+  gCam.position.set(0, 0, GLOBE_DIST).applyQuaternion(camera.quaternion);
+  const toCam = gCam.position.clone().normalize();
+  for (const s of globeDots) {
+    const facing = s.userData.dir.dot(toCam); // dots behind the globe fade out
+    s.material.opacity = 0.3 + 0.7 * Math.max(0, facing + 0.25);
+    s.scale.setScalar(s.userData.base * (s === globeHover ? 1.25 : 1));
+  }
+  gRenderer.render(gScene, gCam);
+}
+function globeHit(e) {
+  const r = $("#globe").getBoundingClientRect();
+  ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  raycaster.setFromCamera(ndc, gCam);
+  const hits = raycaster.intersectObjects(globeDots, false);
+  // Prefer the dot nearest the viewer (front dots win over ones peeking from behind).
+  hits.sort((a, b) => b.object.userData.dir.dot(gCam.position) - a.object.userData.dir.dot(gCam.position));
+  return hits[0]?.object ?? null;
+}
+const globeEl = $("#globe");
+globeEl.addEventListener("pointerdown", (e) => {
+  if (!model) return;
+  e.preventDefault();
+  globeEl.setPointerCapture(e.pointerId);
+  globeDrag = { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, moved: false };
+  camTween = null;
+});
+globeEl.addEventListener("pointermove", (e) => {
+  if (!globeDrag) {
+    const hit = globeHit(e);
+    globeHover = hit;
+    globeEl.classList.toggle("snap", !!hit);
+    globeEl.title = hit ? `View from ${hit.userData.label}` : "";
+    return;
+  }
+  const dx = e.clientX - globeDrag.x, dy = e.clientY - globeDrag.y;
+  globeDrag.x = e.clientX; globeDrag.y = e.clientY;
+  if (Math.hypot(e.clientX - globeDrag.x0, e.clientY - globeDrag.y0) > 3) { globeDrag.moved = true; globeEl.classList.add("dragging"); }
+  if (!globeDrag.moved) return;
+  // Same feel as dragging the part: the globe's surface follows the pointer.
+  if (opts.pan) pan(dx / GLOBE_PX * 0.6, -dy / GLOBE_PX * 0.6);
+  else orbit(-Math.PI * dx / GLOBE_PX, -Math.PI * dy / GLOBE_PX);
+});
+const endGlobeDrag = (e) => {
+  if (!globeDrag) return;
+  const wasClick = !globeDrag.moved;
+  globeDrag = null;
+  globeEl.classList.remove("dragging");
+  if (wasClick && e.type === "pointerup") { const hit = globeHit(e); if (hit) setView(hit.userData.view); }
+};
+globeEl.addEventListener("pointerup", endGlobeDrag);
+globeEl.addEventListener("pointercancel", endGlobeDrag);
+globeEl.addEventListener("pointerleave", () => { if (!globeDrag) { globeHover = null; globeEl.classList.remove("snap"); } });
+globeEl.addEventListener("dblclick", () => setView("fit"));
+
 const NAV_KEY = "ttc.navOpen";
 function setNavOpen(open) {
   $("#navpad").classList.toggle("collapsed", !open);
@@ -404,7 +516,7 @@ const NAV_LEAVE_MS = 300;
 let navLeaveTimer = null;
 function scheduleNavCollapse() {
   clearTimeout(navLeaveTimer);
-  navLeaveTimer = setTimeout(() => (held ? scheduleNavCollapse() : setNavOpen(false)), NAV_LEAVE_MS);
+  navLeaveTimer = setTimeout(() => (held || globeDrag ? scheduleNavCollapse() : setNavOpen(false)), NAV_LEAVE_MS);
 }
 $("#navpad").addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") scheduleNavCollapse(); });
 $("#navpad").addEventListener("pointerenter", () => clearTimeout(navLeaveTimer));

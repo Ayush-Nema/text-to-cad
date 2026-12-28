@@ -150,10 +150,12 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line-2); border-bottom-wid
 .seg button { border: 0; background: none; padding: 6px 0 4px; gap: 2px; font-size: 11px; }
 .seg button.on { background: var(--accent); color: #fff; }
 .seg button.on:hover { color: #fff; }
-.dpad { display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 34px); gap: 4px; }
-.dpad .up { grid-area: 1 / 2; } .dpad .left { grid-area: 2 / 1; } .dpad .fit { grid-area: 2 / 2; } .dpad .right { grid-area: 2 / 3; } .dpad .down { grid-area: 3 / 2; }
-.dpad .fit { border-radius: 50%; }
-.zoom { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.globe-wrap { display: grid; place-items: center; border-radius: 50%; background: radial-gradient(circle at 50% 45%, #1f2530 0%, #14171c 70%); }
+#globe { width: 132px; height: 132px; cursor: grab; touch-action: none; display: block; }
+#globe.pan { cursor: move; }
+#globe.dragging { cursor: grabbing; }
+#globe.snap { cursor: pointer; }
+.zoom { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 4px; }
 .zoom button { height: 30px; }
 .navhint { margin: 0; font-size: 11px; line-height: 1.4; color: var(--muted); text-align: center; }
 .navhint kbd { font-size: 10px; }
