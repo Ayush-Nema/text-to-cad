@@ -35,6 +35,7 @@ const STEP_INFO = {
   repair: ["Repair spec", "The LLM fixes the spec using the errors above"],
   codegen: ["Write CadQuery", "General route: the LLM writes a build() module"],
   compile: ["Build & verify", "Run CadQuery, export STEP/STL, check measurements"],
+  advise: ["Explain failure", "The LLM explains what went wrong and suggests prompts"],
 };
 
 /* ---------------- Viewer ---------------- */
@@ -598,7 +599,7 @@ const compact = (v) => {
 const params = (o, hideZero) => Object.entries(o || {}).filter(([k, v]) => !["type", "id"].includes(k) && v != null && v !== "" && !(hideZero && (v === 0 || (typeof v === "object" && Object.values(v).every((x) => x === 0)))) && !(Array.isArray(v) && !v.length));
 const kv = (o, hideZero) => `<dl class="kv">${params(o, hideZero).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(compact(v))}</dd>`).join("")}</dl>`;
 const codeBlock = (src, name) => `<pre class="code">${highlightPy(src)}</pre><div class="tools"><button class="link" data-copy>Copy</button>${name ? `<a class="link" href="${esc(name)}" download>Download</a>` : ""}</div>`;
-const errList = (errs) => `<ul class="errs">${errs.map((e) => `<li>${e.path ? `<code>${esc(e.path)}</code> ` : ""}${esc(e.message)}</li>`).join("")}</ul>`;
+const errList = (errs) => `<ul class="errs">${errs.map((e) => `<li>${e.path ? `<code>${esc(e.path)}</code> ` : ""}${esc(e.message)}${e.hint ? `<div class="why">Why: ${esc(e.hint)}</div>` : ""}</li>`).join("")}</ul>`;
 
 function specSummary(spec) {
   if (!spec) return "";
@@ -652,6 +653,9 @@ function describe(node, d, run) {
         + (d.source ? `<h4>Design file</h4>${codeBlock(d.source, d.files.design)}` : "");
       return ["ok", `Valid solid · ${num(m.volume_mm3)} mm³`, body, false];
     }
+    case "advise":
+      if (!d.advice) return ["warn", "No explanation available", `<span class="muted">See the errors above.</span>`, false];
+      return ["warn", "Explanation and suggestions ready", `<p class="small" style="margin:0">${esc(d.advice.summary)}</p>`, false];
   }
   return ["ok", "", "", false];
 }
@@ -706,7 +710,9 @@ function apply(ev, run, live) {
     }
     if (ev.node === "compile" && ev.data?.ok) run.result = ev.data;
     if (ev.node in { spec: 1, repair: 1 }) run.lastSpec = ev.data;
+    if (ev.node === "spec") run.firstSpec = ev.data?.spec;
     if (ev.node in { validate: 1, compile: 1 } && ev.data?.errors?.length) run.lastErrors = ev.data.errors;
+    if (ev.node === "advise") run.advice = ev.data?.advice;
   } else if (ev.type === "done" || ev.type === "error") {
     // What a refinement of this run starts from.
     if (ev.ok) run.built = { spec: ev.spec, code: ev.code || null };
@@ -725,7 +731,9 @@ async function finish(ev, run, live) {
   } else if (ev.ok && run.result) {
     run.status = "ok";
     const r = run.result, m = r.metrics;
-    out.innerHTML = `<div class="outcome ok"><h3>Part ready</h3><p>Built a valid solid and checked it against the spec. Download it from the bottom right of the viewer. To change it, type what to change in the prompt box on the left.</p></div>`;
+    const adj = specChanges(run.firstSpec, run.lastSpec?.spec);
+    out.innerHTML = `<div class="outcome ok"><h3>Part ready</h3><p>Built a valid solid and checked it against the spec. Download it from the bottom right of the viewer. To change it, type what to change in the prompt box on the left.</p>
+      ${adj.length ? `<div class="adjusted"><h4>Adjusted from your request so it would build</h4><ul class="list">${adj.map(([p, a, b]) => `<li><code>${esc(p)}</code> ${esc(compact(a))} → <b>${esc(compact(b))}</b></li>`).join("")}</ul><p class="small">Not what you wanted? Retry, or describe the change differently.</p></div>` : ""}</div>`;
     $("#dims").innerHTML = ["X", "Y", "Z"].map((a, i) => `<span>${a} <b>${fmt(m.bbox_mm[i])}</b></span>`).join("") + `<span>V <b>${num(m.volume_mm3)}</b> mm³</span>`;
     $("#dl-step").href = r.files.step; $("#dl-stl").href = r.files.stl; $("#dl-py").href = r.files.design;
     try {
@@ -753,7 +761,7 @@ async function finish(ev, run, live) {
   } else {
     run.status = "err";
     empty("No valid part", "Every repair attempt failed verification. Details are on the right.");
-    out.innerHTML = `<div class="outcome err"><h3>Couldn't build a valid part</h3><p>The repair budget ran out. The last problems were:</p>${errList(run.lastErrors || [])}<div class="tools" style="margin-top:10px"><button class="btn" data-retry>Retry</button><button class="btn ghost" data-edit>Edit prompt</button></div></div>`;
+    out.innerHTML = failureCard(run);
   }
   if (live) {
     clearInterval(timerId);
@@ -761,6 +769,36 @@ async function finish(ev, run, live) {
     renderHistory();
   }
   if (current === run) renderComposer();
+}
+
+// Geometry values the repair loop changed between the first interpretation and the built spec:
+// a deterministic record, so a repair that quietly alters the request is always visible.
+function specChanges(a, b) {
+  if (!a || !b) return [];
+  const flat = (o, p = "", out = {}) => {
+    if (o && typeof o === "object") for (const [k, v] of Object.entries(o)) flat(v, p ? `${p}${Array.isArray(o) ? `[${k}]` : `.${k}`}` : k, out);
+    else out[p] = o;
+    return out;
+  };
+  const pick = (s) => flat({ units: s.units, base: s.base, features: s.features, design_notes: s.design_notes });
+  const fa = pick(a), fb = pick(b);
+  return [...new Set([...Object.keys(fa), ...Object.keys(fb)])]
+    .filter((k) => JSON.stringify(fa[k]) !== JSON.stringify(fb[k]))
+    .map((k) => [k, fa[k] ?? "—", fb[k] ?? "—"]).slice(0, 8);
+}
+
+// Failed run: plain explanation, prompts to try (send or edit), then the raw errors for the curious.
+function failureCard(run) {
+  const a = run.advice, errs = run.lastErrors || [];
+  const hints = errs.filter((e) => e.hint).map((e) => e.hint);
+  const summary = a?.summary || hints[0] || "Every automatic repair attempt still failed the checks.";
+  const causes = (a?.causes?.length ? a.causes : hints.slice(a ? 0 : 1)).slice(0, 3);
+  const sugg = a?.suggestions || [];
+  return `<div class="outcome err"><h3>Couldn't build this part</h3><p>${esc(summary)}</p>
+    ${causes.length ? `<h4>Likely causes</h4><ul class="list">${causes.map((c) => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}
+    ${sugg.length ? `<h4>Try one of these</h4><div class="suggest">${sugg.map((s) => `<div class="sug"><button class="chip" data-suggest="${esc(s.prompt)}" title="Send this prompt"><span class="tag">${esc(s.label)}</span>${esc(s.prompt)}</button><button class="link" data-suggest-edit="${esc(s.prompt)}" title="Put it in the prompt box to edit first">Edit</button></div>`).join("")}</div>` : ""}
+    <div class="tools" style="margin-top:10px"><button class="btn" data-retry>Retry same prompt</button><button class="btn ghost" data-edit>Edit prompt</button></div>
+    ${errs.length ? `<details class="tech"><summary>Technical details</summary>${errList(errs)}</details>` : ""}</div>`;
 }
 
 /* ---------------- Running ---------------- */
@@ -834,7 +872,7 @@ const rootOf = (r) => r.root || r.id;
 function renderComposer() {
   const thread = current ? runs.filter((r) => rootOf(r) === rootOf(current)).sort((a, b) => a.ts - b.ts) : [];
   const ol = $("#thread");
-  ol.innerHTML = thread.map((r, i) => `<li><button type="button" class="bubble${r === current ? " active" : ""}" data-run="${r.id}" title="Open this version"><span class="dot ${r.status}"></span><span class="txt">${esc(r.prompt)}</span><span class="v">v${i + 1}</span></button><button type="button" class="rerun" data-rerun="${r.id}" title="Retry this prompt (adds a new version)" aria-label="Retry v${i + 1}">↻</button></li>`).join("");
+  ol.innerHTML = thread.map((r, i) => `<li><button type="button" class="bubble${r === current ? " active" : ""}" data-run="${r.id}" title="Open this version"><span class="dot ${r.status}"></span><span class="txt">${esc(r.prompt)}</span><span class="v">v${i + 1}</span></button><button type="button" class="rerun" data-rerun="${r.id}" title="Retry this prompt (adds a new version)" aria-label="Retry v${i + 1}">↻</button><button type="button" class="rerun del" data-del="${r.id}" title="Delete this version" aria-label="Delete v${i + 1}">✕</button></li>`).join("");
   ol.classList.toggle("hidden", !thread.length);
   ol.querySelector(".active")?.scrollIntoView({ block: "nearest" });
   const refining = !!(current?.built || current?.base);
@@ -852,7 +890,7 @@ function show(run) {
   resetPipeline(run);
   $("#prompt").value = "";
   $("#model").value = run.model;
-  run.result = run.lastSpec = run.lastErrors = undefined;
+  run.result = run.lastSpec = run.firstSpec = run.lastErrors = run.advice = undefined;
   run.events.forEach((ev) => apply(ev, run, false));
   const total = run.events.reduce((s, e) => s + (e.ms || 0), 0);
   if (total) $("#timer").textContent = `${(total / 1000).toFixed(1)}s`;
@@ -949,7 +987,10 @@ document.addEventListener("click", (e) => {
     const pre = t.parentElement.nextElementSibling; pre.classList.toggle("hidden");
     t.textContent = pre.classList.contains("hidden") ? "Show raw JSON" : "Hide raw JSON";
   }
+  else if (t.dataset.del) deleteRun(t.dataset.del);
   else if (t.dataset.rerun) { const r = runs.find((x) => x.id === t.dataset.rerun); if (r) retry(r.prompt, r); }
+  else if (t.dataset.suggest && current) retry(t.dataset.suggest);
+  else if (t.dataset.suggestEdit !== undefined) { $("#prompt").value = t.dataset.suggestEdit; $("#prompt").focus(); }
   else if ("retry" in t.dataset && current) retry(current.prompt);
   else if ("edit" in t.dataset) { $("#prompt").value = current?.prompt || ""; $("#prompt").focus(); }
   else if (t.dataset.answer && current) answer(t.closest(".q"), t.dataset.answer);
@@ -965,6 +1006,23 @@ function answer(qEl, text) {
   const q = $("#outcome")._questions?.[+qEl.dataset.q];
   const prompt = `${current.prompt}\n\n(Clarification: ${q ? q.question : ""} Answer: ${text})`;
   retry(prompt);
+}
+
+// Remove one version from its thread. Later versions keep working: each run stores the part it started from.
+function deleteRun(id) {
+  const r = runs.find((x) => x.id === id);
+  if (!r || !confirm(`Delete this version?\n\n"${r.prompt.slice(0, 120)}"`)) return;
+  if (r.status === "run") abort?.abort();
+  runs = runs.filter((x) => x !== r);
+  save();
+  if (current === r) {
+    const rest = runs.filter((x) => rootOf(x) === rootOf(r));
+    const next = runs.find((x) => x.id === r.parent) || rest[0]; // its parent, else the thread's newest
+    if (next) show(next); else newPart();
+  } else {
+    renderHistory();
+    renderComposer();
+  }
 }
 
 // Re-run a prompt as a sibling of the current run: same starting part, same place in the thread.

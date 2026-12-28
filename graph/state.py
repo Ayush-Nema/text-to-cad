@@ -40,3 +40,6 @@ class GraphState(TypedDict, total=False):
     # generation failure). main.py prints these uniformly.
     unsupported_aspects: List[str]
     suggested_alternatives: List[str]
+
+    # failure advisor: plain explanation + prompts to try next (see make_advise_node)
+    advice: Dict[str, Any]

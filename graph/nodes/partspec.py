@@ -254,6 +254,18 @@ class PartSpec(BaseModel):
     checks: Checks = Field(default_factory=Checks)
 
 
+class Suggestion(BaseModel):
+    label: str = Field(description="2-5 words naming the change, e.g. 'Smaller fillets'")
+    prompt: str = Field(description="The complete prompt the user can send as is")
+
+
+class Advice(BaseModel):
+    """Structured output of the failure advisor: what went wrong and what to send next."""
+    summary: str = Field(description="One or two plain sentences: what went wrong, for a non-CAD user")
+    causes: List[str] = Field(default_factory=list, description="The likely causes, one short sentence each")
+    suggestions: List[Suggestion] = Field(default_factory=list, description="2-3 prompts likely to succeed")
+
+
 class DesignCode(BaseModel):
     """Structured output of the general-path code generator."""
     code: str = Field(description="Complete Python module: imports (cadquery/math only) and a top-level "

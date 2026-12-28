@@ -56,6 +56,8 @@ def _step_payload(node: str, out: dict, run_id: str) -> dict:
         if node == "repair":
             p["attempt"] = out.get("repair_attempts", 0)
         return p
+    if node == "advise":
+        return {"advice": out.get("advice")}
     if node == "validate":
         return {"is_valid": bool(out.get("is_valid")), "errors": out.get("validation_errors") or []}
     if node == "codegen":
