@@ -219,6 +219,15 @@ function setNavOpen(open) {
   localStorage.setItem(NAV_KEY, open ? "1" : "0");
 }
 $("#nav-toggle").onclick = () => { setNavOpen($("#navpad").classList.contains("collapsed")); localStorage.setItem(NAV_KEY + ".seen", "1"); };
+// Auto-collapse shortly after the pointer leaves; re-entering cancels it, holding a button defers it.
+const NAV_LEAVE_MS = 300;
+let navLeaveTimer = null;
+function scheduleNavCollapse() {
+  clearTimeout(navLeaveTimer);
+  navLeaveTimer = setTimeout(() => (held ? scheduleNavCollapse() : setNavOpen(false)), NAV_LEAVE_MS);
+}
+$("#navpad").addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") scheduleNavCollapse(); });
+$("#navpad").addEventListener("pointerenter", () => clearTimeout(navLeaveTimer));
 let held = null;
 function hold(btn) {
   release();
