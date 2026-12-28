@@ -1,0 +1,533 @@
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { STLLoader } from "three/addons/loaders/STLLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmt = (n, d = 2) => (typeof n === "number" ? +n.toFixed(d) : n);
+const num = (n) => (typeof n === "number" ? n.toLocaleString(undefined, { maximumFractionDigits: 1 }) : "—");
+
+const EXAMPLES = [
+  ["Plate", "A 60×40×8 mm mounting plate with four 4.5 mm through holes 5 mm from each edge, and 1 mm fillets on the vertical edges"],
+  ["Flange", "A round flange 80 mm in diameter and 12 mm thick, with a 30 mm center bore and six 6.6 mm holes on a 60 mm bolt circle"],
+  ["Standoff", "A hexagonal standoff 10 mm across flats and 20 mm long, with a 3.2 mm through hole along its axis"],
+  ["L-bracket", "An L-bracket with a 50×30 mm base, a 40 mm tall upright, 5 mm thick everywhere, and a triangular gusset in the middle"],
+  ["Out of scope", "An M8 bolt 40 mm long with real threads"],
+];
+
+const STEP_INFO = {
+  spec: ["Interpret request", "The LLM turns your prompt into a typed PartSpec"],
+  validate: ["Validate spec", "Deterministic dimension and geometry checks"],
+  repair: ["Repair spec", "The LLM fixes the spec using the errors above"],
+  codegen: ["Write CadQuery", "General route: the LLM writes a build() module"],
+  compile: ["Build & verify", "Run CadQuery, export STEP/STL, check measurements"],
+};
+
+/* ---------------- Viewer ---------------- */
+const viewerEl = $("#viewer");
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+viewerEl.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 1e5);
+camera.up.set(0, 0, 1); // CAD convention: Z up
+camera.position.set(100, -100, 80);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.zoomToCursor = true;
+const key = new THREE.DirectionalLight(0xffffff, 1.2);
+key.position.set(1, -1.5, 2);
+scene.add(key, new THREE.AmbientLight(0xffffff, 0.15));
+
+let model = null, edges = null, grid = null, camTween = null;
+const opts = { edges: true, wire: false, grid: true, pan: false };
+
+function resize() {
+  const { clientWidth: w, clientHeight: h } = viewerEl;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h || 1;
+  camera.updateProjectionMatrix();
+}
+new ResizeObserver(resize).observe(viewerEl);
+
+renderer.setAnimationLoop((t) => {
+  if (camTween) {
+    const k = Math.min(1, (t - camTween.t0) / 350), e = 1 - (1 - k) ** 3;
+    camera.position.lerpVectors(camTween.from, camTween.to, e);
+    if (k === 1) camTween = null;
+  }
+  controls.update();
+  renderer.render(scene, camera);
+});
+
+function clearModel() {
+  for (const o of [model, edges, grid]) if (o) { scene.remove(o); o.geometry?.dispose(); }
+  model = edges = grid = null;
+}
+
+function loadSTL(url) {
+  return new Promise((resolve, reject) => {
+    new STLLoader().load(url, (geo) => {
+      clearModel();
+      geo.computeBoundingBox();
+      const bb = geo.boundingBox, c = bb.getCenter(new THREE.Vector3());
+      geo.translate(-c.x, -c.y, -bb.min.z); // centered, resting on the grid
+      geo.computeVertexNormals();
+      model = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0xb9c3d1, metalness: 0.15, roughness: 0.5, polygonOffset: true, polygonOffsetFactor: 1 }));
+      edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo, 25), new THREE.LineBasicMaterial({ color: 0x0b0d10, transparent: true, opacity: 0.7 }));
+      const size = bb.getSize(new THREE.Vector3()), span = Math.max(size.x, size.y, size.z);
+      const step = 10 ** Math.floor(Math.log10(span / 2));
+      const gsize = Math.ceil((span * 3) / step) * step;
+      grid = new THREE.GridHelper(gsize, Math.round(gsize / step), 0x3a4250, 0x232831);
+      grid.rotation.x = Math.PI / 2;
+      scene.add(model, edges, grid);
+      applyOpts();
+      setView("iso", false);
+      resolve();
+    }, undefined, reject);
+  });
+}
+
+function applyOpts() {
+  // Pan mode swaps left-drag to pan (right-drag / Shift+drag always pan).
+  controls.mouseButtons.LEFT = opts.pan ? THREE.MOUSE.PAN : THREE.MOUSE.ROTATE;
+  controls.touches.ONE = opts.pan ? THREE.TOUCH.PAN : THREE.TOUCH.ROTATE;
+  $("#t-pan").classList.toggle("on", opts.pan);
+  $("#t-rotate").classList.toggle("on", !opts.pan);
+  $("#t-pan").setAttribute("aria-checked", String(opts.pan));
+  $("#t-rotate").setAttribute("aria-checked", String(!opts.pan));
+  $("#nav-mode").textContent = opts.pan ? "Pan" : "Rotate";
+  $("#nav-mode-icon").innerHTML = $(opts.pan ? "#t-pan svg" : "#t-rotate svg").innerHTML;
+  $("#navhint").innerHTML = opts.pan
+    ? "Drag or arrows to <b>pan</b><br>Right-drag rotates · scroll zooms"
+    : "Drag or arrows to <b>rotate</b><br>Right-drag pans · scroll zooms";
+  renderer.domElement.style.cursor = opts.pan ? "move" : "grab";
+  if (!model) return;
+  edges.visible = opts.edges && !opts.wire;
+  model.material.wireframe = opts.wire;
+  grid.visible = opts.grid;
+  $("#t-edges").classList.toggle("on", opts.edges);
+  $("#t-wire").classList.toggle("on", opts.wire);
+  $("#t-grid").classList.toggle("on", opts.grid);
+}
+
+const VIEWS = { iso: [1, -1, 0.8], top: [0, -1e-3, 1], front: [0, -1, 0], right: [1, 0, 0] };
+function setView(name, animate = true) {
+  if (!model) return;
+  // "fit" keeps the current viewing direction and re-centers/re-frames the part.
+  if (name === "fit") VIEWS.fit = camera.position.clone().sub(controls.target).toArray();
+  const sphere = model.geometry.boundingSphere ?? (model.geometry.computeBoundingSphere(), model.geometry.boundingSphere);
+  const dist = sphere.radius / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2)) * 1.15;
+  controls.target.copy(sphere.center);
+  const to = new THREE.Vector3(...VIEWS[name]).normalize().multiplyScalar(dist).add(sphere.center);
+  camera.near = dist / 100; camera.far = dist * 100; camera.updateProjectionMatrix();
+  if (animate) camTween = { from: camera.position.clone(), to, t0: performance.now() };
+  else camera.position.copy(to);
+}
+
+document.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
+$("#t-edges").onclick = () => { opts.edges = !opts.edges; applyOpts(); };
+$("#t-wire").onclick = () => { opts.wire = !opts.wire; applyOpts(); };
+$("#t-grid").onclick = () => { opts.grid = !opts.grid; applyOpts(); };
+$("#t-rotate").onclick = () => { opts.pan = false; applyOpts(); };
+
+/* Nav pad: each arrow applies a small step per frame while held. */
+const _q = new THREE.Quaternion().setFromUnitVectors(camera.up, new THREE.Vector3(0, 1, 0));
+const _qi = _q.clone().invert(), _sph = new THREE.Spherical(), _v = new THREE.Vector3();
+function orbit(dTheta, dPhi) {
+  _v.copy(camera.position).sub(controls.target).applyQuaternion(_q);
+  _sph.setFromVector3(_v);
+  _sph.theta += dTheta;
+  _sph.phi = THREE.MathUtils.clamp(_sph.phi + dPhi, 0.01, Math.PI - 0.01);
+  camera.position.copy(controls.target).add(_v.setFromSpherical(_sph).applyQuaternion(_qi));
+}
+function pan(dx, dy) { // dx, dy: fraction of the view height the part moves on screen
+  const h = 2 * camera.position.distanceTo(controls.target) * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  camera.updateMatrix();
+  const move = new THREE.Vector3().setFromMatrixColumn(camera.matrix, 0).multiplyScalar(-dx * h)
+    .add(new THREE.Vector3().setFromMatrixColumn(camera.matrix, 1).multiplyScalar(-dy * h));
+  camera.position.add(move); controls.target.add(move);
+}
+function zoom(f) { camera.position.sub(controls.target).multiplyScalar(f).add(controls.target); }
+const DIRS = { left: [-1, 0], right: [1, 0], up: [0, 1], down: [0, -1] };
+function nudge(dir, usePan = opts.pan, scale = 1) {
+  if (!model) return;
+  camTween = null;
+  if (dir === "in" || dir === "out") return zoom(dir === "in" ? 1 - 0.03 * scale : 1 + 0.03 * scale);
+  const [x, y] = DIRS[dir];
+  if (usePan) pan(0.012 * x * scale, 0.012 * y * scale);
+  else orbit(-0.035 * x * scale, 0.035 * y * scale); // arrow = direction the near face moves
+}
+const NAV_KEY = "ttc.navOpen";
+function setNavOpen(open) {
+  $("#navpad").classList.toggle("collapsed", !open);
+  $("#nav-toggle").setAttribute("aria-expanded", String(open));
+  $("#nav-toggle").title = `${open ? "Hide" : "Show"} rotate / pan controls (N)`;
+  localStorage.setItem(NAV_KEY, open ? "1" : "0");
+}
+$("#nav-toggle").onclick = () => { setNavOpen($("#navpad").classList.contains("collapsed")); localStorage.setItem(NAV_KEY + ".seen", "1"); };
+let held = null;
+function hold(btn) {
+  release();
+  if (btn.dataset.nav === "fit") return setView("fit");
+  btn.classList.add("held");
+  const dir = btn.dataset.nav, t0 = performance.now();
+  // First press is a visible step; holding then accelerates into continuous motion.
+  nudge(dir, opts.pan, 3);
+  const tick = (t) => { if (held?.btn !== btn) return; if (t - t0 > 250) nudge(dir, opts.pan, Math.min(1.5, (t - t0) / 600)); held.raf = requestAnimationFrame(tick); };
+  held = { btn, raf: requestAnimationFrame(tick) };
+}
+function release() { if (!held) return; cancelAnimationFrame(held.raf); held.btn.classList.remove("held"); held = null; }
+document.querySelectorAll("[data-nav]").forEach((b) => {
+  b.addEventListener("pointerdown", (e) => { e.preventDefault(); b.setPointerCapture(e.pointerId); hold(b); });
+  b.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); b.dataset.nav === "fit" ? setView("fit") : nudge(b.dataset.nav, opts.pan, 3); } });
+});
+["pointerup", "pointercancel", "blur"].forEach((t) => window.addEventListener(t, release));
+$("#t-pan").onclick = () => { opts.pan = true; applyOpts(); };
+
+/* ---------------- Rendering helpers ---------------- */
+function highlightPy(src) {
+  const re = /(#[^\n]*)|("""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|\b(\d+\.?\d*(?:e[-+]?\d+)?)\b|\b(def|return|import|from|as|for|in|if|else|elif|while|with|class|lambda|and|or|not|None|True|False|try|except|raise|pass|is)\b|\b([A-Za-z_]\w*)(?=\()/g;
+  let out = "", last = 0, m;
+  while ((m = re.exec(src))) {
+    out += esc(src.slice(last, m.index));
+    const cls = m[1] ? "c" : m[2] ? "s" : m[3] ? "n" : m[4] ? "k" : "f";
+    out += `<span class="${cls}">${esc(m[0])}</span>`;
+    last = re.lastIndex;
+  }
+  return out + esc(src.slice(last));
+}
+
+const compact = (v) => {
+  if (v == null) return "—";
+  if (Array.isArray(v)) return v.length && typeof v[0] === "object" ? `${v.length} pts` : `[${v.map(compact).join(", ")}]`;
+  if (typeof v === "object") return Object.entries(v).filter(([k]) => k !== "id").map(([k, x]) => (k === "type" ? x : `${k} ${compact(x)}`)).join(", ");
+  return typeof v === "number" ? fmt(v, 3) : String(v);
+};
+// hideZero: the base schema carries every shape's fields; unused ones are 0.
+const params = (o, hideZero) => Object.entries(o || {}).filter(([k, v]) => !["type", "id"].includes(k) && v != null && v !== "" && !(hideZero && (v === 0 || (typeof v === "object" && Object.values(v).every((x) => x === 0)))) && !(Array.isArray(v) && !v.length));
+const kv = (o, hideZero) => `<dl class="kv">${params(o, hideZero).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(compact(v))}</dd>`).join("")}</dl>`;
+const codeBlock = (src, name) => `<pre class="code">${highlightPy(src)}</pre><div class="tools"><button class="link" data-copy>Copy</button>${name ? `<a class="link" href="${esc(name)}" download>Download</a>` : ""}</div>`;
+const errList = (errs) => `<ul class="errs">${errs.map((e) => `<li>${e.path ? `<code>${esc(e.path)}</code> ` : ""}${esc(e.message)}</li>`).join("")}</ul>`;
+
+function specSummary(spec) {
+  if (!spec) return "";
+  if (spec.general_geometry) {
+    const b = spec.checks?.expected_bbox;
+    return `General route${b ? ` · ${fmt(b.x)}×${fmt(b.y)}×${fmt(b.z)} ${spec.units}` : ""}`;
+  }
+  if (!spec.base) return "No geometry";
+  const n = spec.features?.length || 0;
+  return `${spec.base.type.replace(/_/g, " ")} · ${n} feature${n === 1 ? "" : "s"}`;
+}
+
+function specBody(d) {
+  const s = d.spec;
+  if (!s) return `<h4>Problem</h4><ul class="list">${d.unsupported.map((u) => `<li>${esc(u)}</li>`).join("")}</ul>`;
+  let h = `<h4>Part</h4><dl class="kv"><dt>name</dt><dd>${esc(s.part_name)}</dd><dt>units</dt><dd>${esc(s.units)}</dd><dt>route</dt><dd>${s.general_geometry ? "general (custom CadQuery)" : s.base ? "spec (deterministic compiler)" : "none"}</dd></dl>`;
+  if (s.base) h += `<h4>Base · ${esc(s.base.type)}</h4>${kv(s.base, true)}`;
+  if (s.features?.length) h += `<h4>Features</h4><div class="feat">${s.features.map((f) => `<div><div class="t">${esc(f.type.replace(/_/g, " "))}</div>${kv(f)}</div>`).join("")}</div>`;
+  if (s.design_notes) h += `<h4>Design notes</h4><p class="small" style="margin:0;white-space:pre-wrap">${esc(s.design_notes)}</p>`;
+  const ck = s.checks || {};
+  if (ck.expected_bbox || ck.volume_min != null || ck.volume_max != null) h += `<h4>Checks to verify</h4>${kv(ck)}`;
+  if (s.assumptions?.length) h += `<h4>Assumptions</h4><ul class="list">${s.assumptions.map((a) => `<li>${esc(a)}</li>`).join("")}</ul>`;
+  if (s.defaults_applied?.length) h += `<h4>Defaults applied</h4><ul class="list">${s.defaults_applied.map((a) => `<li><code>${esc(a.path)}</code> = ${esc(compact(a.value))} — ${esc(a.reason)}</li>`).join("")}</ul>`;
+  if (d.clarifications?.length) h += `<h4>Questions</h4><ul class="list">${d.clarifications.map((c) => `<li>${esc(c.question)}${c.blocking ? "" : " <span class='muted'>(non-blocking)</span>"}</li>`).join("")}</ul>`;
+  h += `<div class="tools"><button class="link" data-json>Show raw JSON</button></div><pre class="code hidden">${esc(JSON.stringify(s, null, 2))}</pre>`;
+  return h;
+}
+
+// Each node's result -> [status, one-line summary, body html, open-by-default]
+function describe(node, d, run) {
+  switch (node) {
+    case "spec":
+    case "repair": {
+      const st = d.unsupported.length || d.needs_clarification ? "warn" : d.spec ? "ok" : "err";
+      const sum = d.unsupported.length ? "Outside supported scope" : d.needs_clarification ? "Needs clarification" : specSummary(d.spec);
+      return [st, (node === "repair" ? `Attempt ${d.attempt} · ` : "") + sum, specBody(d), node === "spec"];
+    }
+    case "validate":
+      if (d.is_valid) return ["ok", "All checks passed", `<span class="pass">✓ Spec is geometrically consistent.</span>`, false];
+      if (!d.errors.length) return ["warn", "Skipped", `<span class="muted">Nothing to validate yet.</span>`, false];
+      return ["err", `${d.errors.length} problem${d.errors.length > 1 ? "s" : ""} found`, errList(d.errors), true];
+    case "codegen": {
+      if (!d.code) return ["err", "No code returned", `<span class="muted">The model didn't return a valid module.</span>`, true];
+      const lines = d.code.split("\n").length;
+      return ["ok", `${lines} lines${d.attempt ? ` · retry ${d.attempt}` : ""}`, codeBlock(d.code), false];
+    }
+    case "compile": {
+      if (!d.ok) return ["err", "Build or verification failed", errList(d.errors), true];
+      const m = d.metrics;
+      const body = `<h4>Measured</h4><dl class="kv"><dt>bbox</dt><dd>${m.bbox_mm.map((v) => fmt(v)).join(" × ")} mm</dd><dt>volume</dt><dd>${num(m.volume_mm3)} mm³</dd><dt>solids</dt><dd>${m.n_solids}</dd><dt>valid</dt><dd>${m.is_valid ? "yes" : "no"}</dd></dl>`
+        + (d.source ? `<h4>Design file</h4>${codeBlock(d.source, d.files.design)}` : "");
+      return ["ok", `Valid solid · ${num(m.volume_mm3)} mm³`, body, false];
+    }
+  }
+  return ["ok", "", "", false];
+}
+
+/* ---------------- Run state ---------------- */
+const STORE = "ttc.runs.v1";
+let runs = JSON.parse(localStorage.getItem(STORE) || "[]");
+let current = null, abort = null, timerId = null;
+const save = () => localStorage.setItem(STORE, JSON.stringify(runs.slice(0, 25)));
+
+function resetPipeline(run) {
+  $("#steps").innerHTML = "";
+  $("#outcome").innerHTML = "";
+  $("#run-title").textContent = run ? run.prompt : "No run yet";
+  $("#run-title").classList.toggle("muted", !run);
+  $("#route-badge").classList.add("hidden");
+  $("#timer").textContent = "";
+  ["#toolbar", "#dims", "#downloads", "#viewer-busy", "#navpad"].forEach((s) => $(s).classList.add("hidden"));
+  $("#viewer-empty h2").textContent = "Describe a part to begin";
+  $("#viewer-empty p").textContent = "Each step of the pipeline shows up on the right while it runs.";
+  $("#viewer-empty").classList.toggle("hidden", !!run);
+  clearModel();
+}
+
+function stepEl(id) { return document.querySelector(`.step[data-id="${CSS.escape(id)}"]`); }
+
+function apply(ev, run, live) {
+  if (ev.type === "step_start") {
+    const [name, sub] = STEP_INFO[ev.node] || [ev.node, ""];
+    const li = document.createElement("li");
+    li.className = "step run";
+    li.dataset.id = ev.id;
+    li.innerHTML = `<span class="icon"></span><div class="step-card"><button class="step-head" type="button" aria-expanded="false"><span class="name">${esc(name)}</span><span class="ms"></span><span class="chev">›</span></button><div class="step-sub">${esc(sub)}…</div><div class="step-body"></div></div>`;
+    $("#steps").appendChild(li);
+    $("#busy-text").textContent = `${name}…`;
+    if (live) li.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  } else if (ev.type === "step_end") {
+    const li = stepEl(ev.id);
+    if (!li) return;
+    let [st, sum, body, open] = ev.error ? ["err", "Crashed", errList([{ message: ev.error }]), true] : describe(ev.node, ev.data, run);
+    li.className = `step ${st}${open ? " open" : ""}`;
+    li.querySelector(".icon").textContent = { ok: "✓", err: "!", warn: "?" }[st];
+    li.querySelector(".ms").textContent = ev.ms >= 1000 ? `${(ev.ms / 1000).toFixed(1)}s` : `${ev.ms}ms`;
+    li.querySelector(".step-sub").textContent = sum;
+    li.querySelector(".step-body").innerHTML = body;
+    li.querySelector(".step-head").setAttribute("aria-expanded", String(open));
+    const spec = ev.data?.spec;
+    if (spec) {
+      const b = $("#route-badge");
+      b.className = `badge ${spec.general_geometry ? "general" : spec.base ? "spec" : ""}`;
+      b.textContent = spec.general_geometry ? "General route" : spec.base ? "Spec route" : "No geometry";
+    }
+    if (ev.node === "compile" && ev.data?.ok) run.result = ev.data;
+    if (ev.node in { spec: 1, repair: 1 }) run.lastSpec = ev.data;
+    if (ev.node in { validate: 1, compile: 1 } && ev.data?.errors?.length) run.lastErrors = ev.data.errors;
+  } else if (ev.type === "done" || ev.type === "error") {
+    finish(ev, run, live);
+  }
+}
+
+async function finish(ev, run, live) {
+  $("#viewer-busy").classList.add("hidden");
+  const out = $("#outcome");
+  const empty = (h, p) => { $("#viewer-empty h2").textContent = h; $("#viewer-empty p").textContent = p; $("#viewer-empty").classList.remove("hidden"); };
+  if (ev.type === "error") {
+    run.status = "err";
+    empty("No part built", "The run stopped with an error. Details are on the right.");
+    out.innerHTML = `<div class="outcome err"><h3>Something went wrong</h3><p>${esc(ev.message)}</p><button class="btn" data-retry>Retry</button></div>`;
+  } else if (ev.ok && run.result) {
+    run.status = "ok";
+    const r = run.result, m = r.metrics;
+    out.innerHTML = `<div class="outcome ok"><h3>Part ready</h3><p>Built a valid solid and checked it against the spec. Download it from the bottom right of the viewer.</p></div>`;
+    $("#dims").innerHTML = ["X", "Y", "Z"].map((a, i) => `<span>${a} <b>${fmt(m.bbox_mm[i])}</b></span>`).join("") + `<span>V <b>${num(m.volume_mm3)}</b> mm³</span>`;
+    $("#dl-step").href = r.files.step; $("#dl-stl").href = r.files.stl; $("#dl-py").href = r.files.design;
+    try {
+      await loadSTL(r.files.stl);
+      ["#toolbar", "#dims", "#downloads", "#navpad"].forEach((s) => $(s).classList.remove("hidden"));
+      setNavOpen(localStorage.getItem(NAV_KEY) === "1");
+      // Draw the eye to the collapsed panel until the user has opened it once.
+      if (live && !localStorage.getItem(NAV_KEY + ".seen")) {
+        const np = $("#navpad"); np.classList.remove("beckon"); void np.offsetWidth; np.classList.add("beckon");
+      }
+    } catch {
+      out.insertAdjacentHTML("beforeend", `<p class="small muted">The model files for this run are no longer on disk.</p>`);
+    }
+  } else if (ev.needs_clarification && run.lastSpec) {
+    run.status = "warn";
+    const d = run.lastSpec, oos = d.unsupported.length > 0;
+    const qs = d.clarifications.filter((c) => c.blocking);
+    empty(oos ? "Not buildable as asked" : "Waiting on your answer", "See the questions on the right.");
+    out.innerHTML = `<div class="outcome ask"><h3>${oos ? "Outside what I can build" : "A few questions first"}</h3>
+      <p>${oos ? "This needs geometry the pipeline can't model reliably. Pick an alternative or rephrase." : "Answer below and I'll regenerate with your answer."}</p>
+      ${qs.map((c, i) => `<div class="q" data-q="${i}"><div>${esc(c.question)}</div>
+        <div class="opts">${c.options.map((o) => `<button class="chip" data-answer="${esc(o)}">${esc(o)}</button>`).join("")}</div>
+        <form class="answer"><input placeholder="Or type your own answer" aria-label="Your answer"><button class="btn">Send</button></form></div>`).join("")}</div>`;
+    out._questions = qs;
+  } else {
+    run.status = "err";
+    empty("No valid part", "Every repair attempt failed verification. Details are on the right.");
+    out.innerHTML = `<div class="outcome err"><h3>Couldn't build a valid part</h3><p>The repair budget ran out. The last problems were:</p>${errList(run.lastErrors || [])}<div class="tools" style="margin-top:10px"><button class="btn" data-retry>Retry</button><button class="btn ghost" data-edit>Edit prompt</button></div></div>`;
+  }
+  if (live) {
+    clearInterval(timerId);
+    save();
+    renderHistory();
+  }
+}
+
+/* ---------------- Running ---------------- */
+async function generate(prompt) {
+  prompt = prompt.trim();
+  if (!prompt) return $("#prompt").focus();
+  abort?.abort();
+  const run = { id: crypto.randomUUID(), prompt, model: $("#model").value, ts: Date.now(), status: "run", events: [] };
+  current = run;
+  runs.unshift(run);
+  renderHistory();
+  resetPipeline(run);
+  $("#viewer-busy").classList.remove("hidden");
+  setBusy(true);
+  const t0 = performance.now();
+  timerId = setInterval(() => ($("#timer").textContent = `${((performance.now() - t0) / 1000).toFixed(1)}s`), 100);
+
+  abort = new AbortController();
+  const signal = abort.signal;
+  try {
+    const res = await fetch("/api/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt, model: run.model }), signal });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `HTTP ${res.status}`);
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += value;
+      let i;
+      while ((i = buf.indexOf("\n\n")) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 2);
+        if (!line.startsWith("data: ")) continue;
+        const ev = JSON.parse(line.slice(6));
+        if (ev.type === "run") continue;
+        run.events.push(ev);
+        if (current === run) apply(ev, run, true);
+      }
+    }
+    if (run.status === "run") { const ev = { type: "error", message: "The connection closed before the run finished." }; run.events.push(ev); apply(ev, run, true); }
+  } catch (e) {
+    if (e.name === "AbortError") {
+      run.status = "err"; runs = runs.filter((r) => r !== run); save();
+      if (current === run) { current = null; resetPipeline(null); }
+      renderHistory();
+    }
+    else { const ev = { type: "error", message: e.message }; run.events.push(ev); if (current === run) apply(ev, run, true); }
+  } finally {
+    clearInterval(timerId);
+    if (current === run) setBusy(false);
+  }
+}
+
+function setBusy(busy) {
+  const b = $("#go");
+  b.textContent = busy ? "Stop" : "Generate";
+  b.classList.toggle("primary", !busy);
+}
+
+function show(run) {
+  if (abort && current?.status === "run") abort.abort();
+  current = run;
+  resetPipeline(run);
+  $("#prompt").value = run.prompt;
+  $("#model").value = run.model;
+  run.result = run.lastSpec = run.lastErrors = undefined;
+  run.events.forEach((ev) => apply(ev, run, false));
+  const total = run.events.reduce((s, e) => s + (e.ms || 0), 0);
+  if (total) $("#timer").textContent = `${(total / 1000).toFixed(1)}s`;
+  renderHistory();
+}
+
+function renderHistory() {
+  const ul = $("#history-list");
+  ul.innerHTML = runs.map((r) => `<li><button class="${r === current ? "active" : ""}" data-run="${r.id}"><span class="dot ${r.status}"></span><span class="txt">${esc(r.prompt)}</span></button></li>`).join("");
+  $("#history-empty").classList.toggle("hidden", runs.length > 0);
+}
+
+/* ---------------- Events ---------------- */
+$("#examples").insertAdjacentHTML("beforeend", EXAMPLES.map(([tag, p]) => `<button class="chip" data-example="${esc(p)}"><span class="tag">${esc(tag)}</span>${esc(p)}</button>`).join(""));
+
+$("#prompt-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (current?.status === "run" && abort) { abort.abort(); return; }
+  generate($("#prompt").value);
+});
+$("#prompt").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $("#prompt-form").requestSubmit(); }
+});
+$("#new-btn").onclick = newPart;
+function newPart() {
+  if (current?.status === "run") abort?.abort();
+  current = null;
+  resetPipeline(null);
+  $("#prompt").value = "";
+  $("#prompt").focus();
+  setBusy(false);
+  renderHistory();
+}
+$("#clear-history").onclick = () => { runs = runs.filter((r) => r.status === "run"); save(); renderHistory(); };
+
+document.addEventListener("click", (e) => {
+  const t = e.target.closest("button, a");
+  if (!t) return;
+  if (t.dataset.example) { $("#prompt").value = t.dataset.example; generate(t.dataset.example); }
+  else if (t.dataset.run) { const r = runs.find((x) => x.id === t.dataset.run); if (r && r !== current) show(r); }
+  else if (t.classList.contains("step-head")) {
+    const li = t.closest(".step"); li.classList.toggle("open");
+    t.setAttribute("aria-expanded", String(li.classList.contains("open")));
+  }
+  else if ("copy" in t.dataset) {
+    navigator.clipboard.writeText(t.closest(".tools").previousElementSibling.textContent);
+    t.textContent = "Copied"; setTimeout(() => (t.textContent = "Copy"), 1200);
+  }
+  else if ("json" in t.dataset) {
+    const pre = t.parentElement.nextElementSibling; pre.classList.toggle("hidden");
+    t.textContent = pre.classList.contains("hidden") ? "Show raw JSON" : "Hide raw JSON";
+  }
+  else if ("retry" in t.dataset && current) generate(current.prompt);
+  else if ("edit" in t.dataset) $("#prompt").focus();
+  else if (t.dataset.answer && current) answer(t.closest(".q"), t.dataset.answer);
+});
+document.addEventListener("submit", (e) => {
+  if (!e.target.classList.contains("answer")) return;
+  e.preventDefault();
+  const v = e.target.querySelector("input").value.trim();
+  if (v) answer(e.target.closest(".q"), v);
+});
+// The graph reads only the latest prompt, so a clarification answer is folded into it.
+function answer(qEl, text) {
+  const q = $("#outcome")._questions?.[+qEl.dataset.q];
+  const prompt = `${current.prompt}\n\n(Clarification: ${q ? q.question : ""} Answer: ${text})`;
+  $("#prompt").value = prompt;
+  generate(prompt);
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.target.matches("input, textarea, select")) {
+    if (e.key === "Escape") e.target.blur();
+    return;
+  }
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const k = e.key.toLowerCase();
+  const views = { i: "iso", t: "top", f: "front", r: "right" };
+  if (views[k]) setView(views[k]);
+  else if (k === "e") $("#t-edges").click();
+  else if (k === "w") $("#t-wire").click();
+  else if (k === "g") $("#t-grid").click();
+  else if (k === "p") { opts.pan = !opts.pan; applyOpts(); }
+  else if (k === "n" && model) $("#nav-toggle").click();
+  else if (k.startsWith("arrow")) { e.preventDefault(); nudge(k.slice(5), e.shiftKey ? !opts.pan : opts.pan, 2); } // Shift = other mode
+  else if (k === "+" || k === "=") nudge("in", false, 2);
+  else if (k === "-") nudge("out", false, 2);
+  else if (k === "0") setView("fit");
+  else if (k === "escape") newPart();
+  else if (k === "/") { e.preventDefault(); $("#prompt").focus(); }
+});
+
+// Runs interrupted by a page reload never finished.
+runs.forEach((r) => { if (r.status === "run") r.status = "err"; });
+renderHistory();
+$("#prompt").focus();
