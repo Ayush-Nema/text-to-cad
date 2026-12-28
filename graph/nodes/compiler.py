@@ -71,8 +71,16 @@ def base_bbox(base: Dict[str, Any], scale: float = 1.0) -> Tuple[float, float, f
     if btype == "box":
         size = base.get("size") or {}
         x, y, z = (float(size.get(k, 0.0)) for k in ("x", "y", "z"))
-    elif btype in ("cylinder", "polygon_prism"):
+    elif btype == "cylinder":
         x, y, z = 2 * r, 2 * r, h
+    elif btype == "polygon_prism":
+        # cq's polygon() puts vertex 0 on +X: exact extents (a hex is 2r across corners in X, 2r*cos30 in Y)
+        n = int(base.get("n_sides") or 0)
+        if n < 3:
+            return 0.0, 0.0, 0.0
+        vx = [r * math.cos(2 * math.pi * k / n) for k in range(n)]
+        vy = [r * math.sin(2 * math.pi * k / n) for k in range(n)]
+        x, y, z = max(vx) - min(vx), max(vy) - min(vy), h
     elif btype == "cone":
         rmax = max(r, float(base.get("top_radius", 0.0)))
         x, y, z = 2 * rmax, 2 * rmax, h
@@ -316,9 +324,14 @@ def _emit_edge_op(feat: Dict[str, Any], scale: float) -> List[str]:
     return [f"wp = wp.edges({EDGE_SELECTORS[edges]}).{ftype}({_f(size)})"]
 
 
-def _emit_pocket_rect(feat: Dict[str, Any], scale: float) -> List[str]:
-    pos = feat.get("position", {"x": 0.0, "y": 0.0})
+def pocket_centers(feat: Dict[str, Any], bbox: Tuple[float, float, float], scale: float) -> List[Tuple[float, float]]:
+    """Centers of a pocket_rect and its pattern copies: position + each pattern point."""
+    pos = feat.get("position") or {}
     px, py = float(pos.get("x", 0.0)) * scale, float(pos.get("y", 0.0)) * scale
+    return [(px + x, py + y) for x, y in pattern_points(feat.get("pattern") or {"type": "single"}, bbox, scale)]
+
+
+def _emit_pocket_rect(feat: Dict[str, Any], bbox: Tuple[float, float, float], scale: float) -> List[str]:
     size = feat.get("size", {"x": 0.0, "y": 0.0})
     sx, sy = float(size.get("x", 0.0)) * scale, float(size.get("y", 0.0)) * scale
     depth = float(feat.get("depth", 0.0)) * scale
@@ -334,7 +347,8 @@ def _emit_pocket_rect(feat: Dict[str, Any], scale: float) -> List[str]:
     if corner_r > 0:
         sketch += f".vertices().fillet({_f(corner_r)})"
     # Negative depth cuts into the material (positive goes along the face normal, out of the part).
-    return [f'wp = wp.{face_workplane(feat.get("on_face", "+Z"))}.center({_f(px)}, {_f(py)})'
+    pts = pocket_centers(feat, bbox, scale)
+    return [f'wp = wp.{face_workplane(feat.get("on_face", "+Z"))}.pushPoints({_pts(pts)})'
             f".placeSketch({sketch}).cutBlind({_f(-depth)})"]
 
 
@@ -392,7 +406,7 @@ def emit_design(partspec: Dict[str, Any]) -> str:
         if ftype in ("through_hole", "blind_hole", "counterbore", "countersink"):
             body += _emit_hole_like(feat, bbox, scale)
         elif ftype == "pocket_rect":
-            body += _emit_pocket_rect(feat, scale)
+            body += _emit_pocket_rect(feat, bbox, scale)
         elif ftype in ("fillet", "chamfer"):
             body += _emit_edge_op(feat, scale)
         elif ftype == "cut_annular_sector":

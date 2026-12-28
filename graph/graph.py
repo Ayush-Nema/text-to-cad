@@ -11,9 +11,10 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langgraph.graph import StateGraph, END
 
 
-def build_graph(llm: BaseChatModel, out_dir: str = "output", max_repairs: int = 3):
+def build_graph(llm: BaseChatModel, out_dir: str = "output", max_repairs: int = 3, max_step_retries: int = 5):
     """spec -> validate -> [codegen if general_geometry] -> compile (build + export + verify).
-    Failures loop back through repair (spec path) or codegen (general path), bounded by max_repairs."""
+    Failures loop back through repair (spec path, max_repairs) or codegen (general path, max_step_retries:
+    a staged retry redoes only the failing step, so it is cheap and gets a larger budget)."""
     builder = StateGraph(GraphState)  # noqa
 
     builder.add_node("spec", make_generate_partspec_node(llm))
@@ -28,9 +29,10 @@ def build_graph(llm: BaseChatModel, out_dir: str = "output", max_repairs: int = 
     builder.add_edge("spec", "validate")
 
     def fix_route(state: GraphState) -> str:
-        if int(state.get("repair_attempts", 0)) >= max_repairs:
+        general = state["parts_spec"].get("general_geometry")
+        if int(state.get("repair_attempts", 0)) >= (max_step_retries if general else max_repairs):
             return "advise"
-        return "codegen" if state["parts_spec"].get("general_geometry") else "repair"
+        return "codegen" if general else "repair"
 
     def route_after_validate(state: GraphState) -> str:
         # Blocking questions already tell the user what to do: stop. A failed spec gets advice.

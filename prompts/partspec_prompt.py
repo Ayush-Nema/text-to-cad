@@ -25,9 +25,20 @@ CRITICAL OUTPUT RULES:
       bosses, standoffs), shelled/hollow boxes and enclosures, slots, holes on several faces, cuts on arbitrary planes.
       Set general_geometry=true, leave base null and features empty, and write design_notes: a precise, dimensioned,
       step-by-step description of the solid (placement relative to the origin, every size, every hole).
+      The GENERAL route is fully supported and needs no confirmation: when the request is complete, take it with
+      clarifications_needed EMPTY. The user never sees routes, so a question about routes is always wrong.
   (c) REFUSE: helical threads, sweeps along paths, lofts, splines, twisted/curved organic profiles, multi-body
       assemblies, gears with involute teeth, etc. Add a BLOCKING clarification describing what's not supported and
       what you can offer instead — do NOT silently default to a primitive, and do NOT use the general route for these.
+- Spec-route features only REMOVE material (holes, pockets, cuts) or round/bevel edges. Never fake material that
+  sticks out (a wall, upright, rib, gusset, boss, hub, fin, flange, tube) with pockets cut into a bigger block; any
+  part with raised features beyond one base shape takes the GENERAL route.
+  Sections of different sizes stacked or joined (a flange with a tube or hub, a plate with a wall, a disc with a
+  boss) are several shapes, NOT one base: never model them as one solid block or cylinder of the overall size.
+  Exception: a part that is ONE constant 2D outline extruded straight (an L, T, U or Z section; a plate with a
+  notch) is a single extrude_2d base on the SPEC route, even if it reads like "a plate with a wall".
+- checks.expected_bbox is the finished part's true overall size from the request (an L-bracket with a 50 mm upright
+  is 50 tall), never shrunk to fit the base you chose.
 - Prefer fewer features over speculative additions. Keep the spec minimal and deterministic.
 - If the request conflicts (impossible geometry: e.g. inner radius > outer radius), add a blocking clarification.
 - checks: always fill checks.expected_bbox with the finished part's overall extents (x, y, z, in spec units) as
@@ -56,7 +67,12 @@ INTERPRETATION RULES:
   - Hole position only meaningful when there's enough info to place it deterministically — otherwise ask.
 - Fillet/chamfer: require radius (or distance for chamfer) and edges. If "round edges" with no radius given, ask
   blocking clarifications OR default to edges="vertical" and radius=1.0 (record).
-- Patterns: use the `pattern` field on hole-like features to repeat them (rectangular_4, circular, linear, single).
+- Patterns: use the `pattern` field on hole-like features AND pocket_rect to repeat them (rectangular_4, circular,
+  linear, single). N slots / notches / recesses in a row are ONE pocket_rect with a linear pattern (count N), never a
+  single pocket. A pocket's copies are centered at position + each pattern point and keep the same orientation.
+  Linear and circular patterns are already centered on position, so a row centered on the face has position (0, 0)
+  (e.g. six 4 mm slots evenly spaced along 60 mm: pattern linear, count 6, spacing 10, axis x, position 0,0).
+  When a request repeats cuts, fill checks.volume_min/volume_max so a missing copy is caught.
 
 PART NAME RULES:
 - Create a short snake_case part_name derived from the request (e.g., "m6_plate", "spacer_20_8_12").

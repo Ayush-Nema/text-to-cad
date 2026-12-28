@@ -1,6 +1,8 @@
 """Subprocess entry point: run a design file's build(), export STEP + STL, print metrics as JSON.
 
-Usage: python -I run_design.py <design.py> <out_dir> <part_name>
+Usage: python -I run_design.py <design.py> <out_dir> <part_name> [steps.json]
+With steps.json (the general route's feature tree) the steps run one by one and each is checked;
+design.py is the same statements rendered as one build(), for download.
 Imports only cadquery + stdlib, so it works under `python -I` (no repo on sys.path).
 """
 import json
@@ -125,13 +127,70 @@ def measure_holes(shape: cq.Shape) -> list:
     return sorted(holes, key=lambda h: (h["diameter"], h["through"]))
 
 
-def main(design: Path, out_dir: Path, part_name: str) -> dict:
+class StepFailed(Exception):
+    def __init__(self, step: int, message: str, results: list):
+        super().__init__(message)
+        self.step, self.results = step, results
+
+
+def _as_shape(part):
+    shape = part.findSolid() if isinstance(part, cq.Workplane) else part
+    if not isinstance(shape, cq.Shape):
+        raise TypeError(f"`part` must be a cq.Workplane or Shape, got {type(part).__name__}")
+    return shape
+
+
+def run_steps(steps: list):
+    """Execute the steps in one namespace, checking the solid after each. Returns (shape, per-step results);
+    raises StepFailed naming the first step that broke the part."""
+    import math
+    ns: dict = {"cq": cq, "math": math}
+    results, prev_vol = [], 0.0
+    for i, step in enumerate(steps, 1):
+        name = f"[step {i}: {step['label']}]"
+        try:
+            exec(compile(step["code"], f"<step {i}>", "exec"), ns)  # noqa: S102 - source passed check_source
+            if "part" not in ns:
+                raise NameError("the step must leave the current solid in the variable `part`")
+            shape = _as_shape(ns["part"])
+        except Exception as e:  # noqa: BLE001 - reported back so only this step is redone
+            line = next((f.lineno for f in reversed(traceback.extract_tb(e.__traceback__)) if f.filename == f"<step {i}>"), None)
+            where = f" (line {line} of the step)" if line else ""
+            raise StepFailed(i, f"{name} {type(e).__name__}: {e}{where}", results)
+        bb, vol, n = shape.BoundingBox(), shape.Volume(), len(shape.Solids())
+        results.append({"label": step["label"], "op": step["op"], "n_solids": n, "volume_mm3": round(vol, 2),
+                        "bbox_mm": [round(bb.xlen, 3), round(bb.ylen, 3), round(bb.zlen, 3)]})
+        problem = None
+        if n != 1:
+            pieces = "; ".join(
+                f"piece {k}: x {b.xmin:.2f}..{b.xmax:.2f}, y {b.ymin:.2f}..{b.ymax:.2f}, z {b.zmin:.2f}..{b.zmax:.2f}"
+                for k, b in enumerate((sol.BoundingBox() for sol in shape.Solids()[:4]), 1))
+            problem = (f"the part is {n} separate solids after this step; bodies that only touch or float apart "
+                       f"do not fuse, so make each new body overlap the part. Where they are ({pieces}): move the "
+                       "new body so its extents overlap the part's by a little")
+        elif not shape.isValid():
+            problem = "the solid is invalid after this step (bad geometry from the kernel)"
+        elif step["op"] == "add" and vol <= prev_vol * (1 + 1e-6) + 1e-6:
+            problem = "an add step added no material: the new body misses the part or lies inside it"
+        elif step["op"] == "cut" and vol >= prev_vol * (1 - 1e-6):
+            problem = "a cut step removed no material: the cutter misses the part (check its position and depth sign)"
+        if problem:
+            raise StepFailed(i, f"{name} {problem}", results)
+        prev_vol = vol
+    return shape, results
+
+
+def main(design: Path, out_dir: Path, part_name: str, steps_path: Path | None = None) -> dict:
+    step_results = None
     try:
-        # run_name != "__main__", so the design file's own export block doesn't run.
-        part = runpy.run_path(str(design), run_name="design")["build"]()
-        shape = part.findSolid() if isinstance(part, cq.Workplane) else part
-        if not isinstance(shape, cq.Shape):
-            return {"ok": False, "error": f"build() must return a cq.Workplane or Shape, got {type(part).__name__}"}
+        if steps_path:
+            shape, step_results = run_steps(json.loads(steps_path.read_text()))
+        else:
+            # run_name != "__main__", so the design file's own export block doesn't run.
+            part = runpy.run_path(str(design), run_name="design")["build"]()
+            shape = part.findSolid() if isinstance(part, cq.Workplane) else part
+            if not isinstance(shape, cq.Shape):
+                return {"ok": False, "error": f"build() must return a cq.Workplane or Shape, got {type(part).__name__}"}
         step, stl = out_dir / f"{part_name}.step", out_dir / f"{part_name}.stl"
         cq.exporters.export(shape, str(step))
         cq.exporters.export(shape, str(stl))
@@ -146,6 +205,7 @@ def main(design: Path, out_dir: Path, part_name: str) -> dict:
             holes = {"error": f"{type(e).__name__}: {e}"}
         bb = shape.BoundingBox()
         return {
+            "steps": step_results,
             "holes": holes,
             "faces_path": str(faces) if faces else None,
             "ok": True,
@@ -156,9 +216,12 @@ def main(design: Path, out_dir: Path, part_name: str) -> dict:
             "bbox_mm": [round(bb.xlen, 4), round(bb.ylen, 4), round(bb.zlen, 4)],
             "volume_mm3": round(shape.Volume(), 4),
         }
+    except StepFailed as e:
+        return {"ok": False, "error": str(e), "failed_step": e.step, "steps": e.results}
     except Exception as e:  # noqa: BLE001 - every failure is reported back to the repair loop
         return {"ok": False, "error": f"{_error_label(design, e)}{type(e).__name__}: {e}"}
 
 
 if __name__ == "__main__":
-    print(json.dumps(main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), sys.argv[3])))
+    print(json.dumps(main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), sys.argv[3],
+                          Path(sys.argv[4]).resolve() if len(sys.argv) > 4 else None)))

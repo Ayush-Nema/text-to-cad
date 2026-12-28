@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import List, TypedDict, Dict, Any
+from typing import Any, Dict, List, Optional, TypedDict
 
 from langchain_core.messages import BaseMessage
 
@@ -22,8 +22,12 @@ class GraphState(TypedDict, total=False):
     # output of repair loop control
     repair_attempts: int
 
-    # general path: LLM-written design module (build() only, no __main__ block)
+    # general path: ordered build steps ({label, op, code}) and the design file rendered from them
+    build_steps: List[Dict[str, Any]]
     design_code: str
+    base_steps: List[Dict[str, Any]]  # refinement: the steps of the part being changed
+    failed_step: Optional[int]  # 1-based step the runner stopped at, None when no step failed
+    step_results: Optional[List[Dict[str, Any]]]  # per-step measurements (volume, bbox, solids)
 
     # output of compile/export node
     design_path: str

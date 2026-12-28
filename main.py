@@ -15,8 +15,8 @@ load_dotenv()
 
 def _parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Text-to-CAD: prompt -> PartSpec -> design .py -> STEP + STL")
-    p.add_argument("--model", default="gpt-4.1-mini",
-                   help="OpenAI chat model (default: gpt-4.1-mini)")
+    p.add_argument("--model", default="gpt-5.4-mini",
+                   help="OpenAI chat model (default: gpt-5.4-mini)")
     p.add_argument("--seed", type=int, default=0,
                    help="Sampling seed forwarded to OpenAI for reproducibility (default: 0)")
     p.add_argument("--prompt", default=None,

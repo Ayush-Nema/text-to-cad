@@ -177,6 +177,58 @@ cases:
       single_solid: true
       out_of_scope: false
 
+  # ---- hard tier: multi-feature single solids (run with --case hard_) ----
+  # Volumes come from reference CadQuery builds of the same prompt; only prompts
+  # that pin the geometry down get a volume range.
+  - id: hard_heatsink
+    prompt: "a heatsink: a 50 x 50 x 4 mm base with 9 parallel fins on top, each 1.5 mm thick and 20 mm tall, running the full 50 mm length, evenly spaced so the outer fins are flush with the sides of the base"
+    expected:
+      route: general
+      bbox_mm: [50, 50, 24]
+      volume_mm3: [23030, 23970]   # 23500 +/- 2%
+      single_solid: true
+      out_of_scope: false
+
+  - id: hard_flange_adapter
+    prompt: "a pipe flange adapter: a 100 mm diameter, 10 mm thick round flange with eight 9 mm holes on an 80 mm bolt circle, and a tube of 50 mm outer and 42 mm inner diameter rising 40 mm above the flange; the 42 mm bore goes through the flange too"
+    expected:
+      bbox_mm: [100, 100, 50]
+      volume_mm3: [81060, 84380]   # 82718 +/- 2%
+      single_solid: true
+      out_of_scope: false
+
+  - id: hard_enclosure_bosses
+    prompt: "an electronics enclosure 100 x 60 x 35 mm, open on top, 2 mm walls and floor, with four 6 mm diameter screw bosses in the inside corners (touching both walls) rising from the floor to 5 mm below the rim, each with a 2.5 mm hole 15 mm deep from its top, and a 12 mm wide x 6 mm tall rectangular cutout through the middle of one 60 mm wall, its bottom edge 6 mm above the floor"
+    expected:
+      route: general
+      bbox_mm: [100, 60, 35]
+      volume_mm3: [33200, 37440]   # 35320 +/- 6%
+      single_solid: true
+      out_of_scope: false
+
+  - id: hard_v_pulley
+    prompt: "a V-belt pulley: 60 mm outer diameter and 20 mm wide, with one V-groove 10 mm deep and 40 degrees included angle centered on its width, a 12 mm bore with a 4 mm wide, 2 mm deep keyway, and a 30 mm diameter hub sticking out 10 mm on one side"
+    expected:
+      bbox_mm: [60, 60, 30]
+      single_solid: true
+      out_of_scope: false
+
+  - id: hard_ribbed_bracket
+    prompt: "an L-bracket: an 80 x 50 x 6 mm base plate and an 80 mm wide, 60 mm tall, 6 mm thick upright along one 80 mm edge, joined by three 6 mm thick triangular ribs with 40 mm legs (one at each end, one in the middle), two 6.5 mm wide, 20 mm long slots through the base running front to back, and two 6.5 mm holes through the upright 50 mm apart, 40 mm above the bottom"
+    expected:
+      route: general
+      bbox_mm: [80, 50, 60]
+      single_solid: true
+      out_of_scope: false
+
+  - id: hard_motor_mount
+    prompt: "a motor mount: a 70 x 70 x 8 mm plate with a 22 mm center bore, a 30 mm diameter, 2 mm deep counterbore on top around the bore, four 3.4 mm holes on a 31 mm square pattern around the center, and a 70 mm wide, 8 mm thick wall rising 30 mm above the plate along its back edge, with two 5.5 mm holes through the wall 20 mm apart and 15 mm above the plate"
+    expected:
+      route: general
+      bbox_mm: [70, 70, 38]
+      single_solid: true
+      out_of_scope: false
+
   # ---- ambiguous prompts: should produce a clarification ----------
   - id: ambiguous_plate_holes
     prompt: "make me a plate with mounting holes near the corners"

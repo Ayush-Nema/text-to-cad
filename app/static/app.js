@@ -9,7 +9,8 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const fmt = (n, d = 2) => (typeof n === "number" ? +n.toFixed(d) : n);
 const num = (n) => (typeof n === "number" ? n.toLocaleString(undefined, { maximumFractionDigits: 1 }) : "—");
 
-// Each was run through the pipeline and builds (except the deliberate out-of-scope one).
+// Every example was run through the pipeline with gpt-5.4-mini. "Works sometimes" tags show the measured
+// success rate; "Limits" are out of scope or currently fail / build the wrong part (kept to show the limits).
 const EXAMPLES = [
   ["Plates & blocks", "Mounting plate", "A 60×40×8 mm mounting plate with four 4.5 mm through holes 5 mm from each edge, and 1 mm fillets on the vertical edges"],
   ["Plates & blocks", "Counterbored block", "A 50×50×20 mm block with a centered counterbored hole: 6.6 mm through hole with an 11 mm diameter counterbore 6.5 mm deep, and 1 mm chamfers on the top edges"],
@@ -26,14 +27,22 @@ const EXAMPLES = [
   ["Prisms & profiles", "Hex nut blank", "A hex nut blank 13 mm across flats and 6.5 mm thick, with an 8 mm through hole"],
   ["Prisms & profiles", "T-extrusion", "A T-shaped extrusion: a 40 mm wide, 6 mm thick flange on top of a 30 mm tall, 8 mm thick stem, extruded 100 mm long"],
   ["Free-form", "Enclosure", "A hollow electronics enclosure 80×50×30 mm with 2 mm walls, open on top"],
+  ["Multi-feature", "Heatsink", "A heatsink: a 50 × 50 × 4 mm base with 9 parallel fins on top, each 1.5 mm thick and 20 mm tall, running the full 50 mm length, evenly spaced so the outer fins are flush with the sides of the base"],
+  ["Works sometimes", "Standoff plate · ~6/10", "A 60 × 40 × 3 mm plate with four 6 mm diameter standoffs rising 8 mm above its top face, centered 6 mm in from each corner, each with a 2.5 mm hole through the standoff and the plate"],
+  ["Works sometimes", "Enclosure with bosses · ~4/10", "An electronics enclosure 100 × 60 × 35 mm, open on top, 2 mm walls and floor, with four 6 mm diameter screw bosses in the inside corners (touching both walls) rising from the floor to 5 mm below the rim, each with a 2.5 mm hole 15 mm deep from its top, and a 12 mm wide × 6 mm tall rectangular cutout through the middle of one 60 mm wall, its bottom edge 6 mm above the floor"],
+  ["Works sometimes", "Flange adapter · ~4/10", "A pipe flange adapter: a 100 mm diameter, 10 mm thick round flange with eight 9 mm holes on an 80 mm bolt circle, and a tube of 50 mm outer and 42 mm inner diameter rising 40 mm above the flange; the 42 mm bore goes through the flange too"],
   ["Limits", "Threaded bolt", "An M8 bolt 40 mm long with real threads"],
+  ["Limits", "Cable comb (slots go missing)", "A cable comb: a 60 × 12 × 15 mm block with six 4 mm wide slots cut 10 mm deep into its top face, running across the 12 mm width, evenly spaced along the 60 mm length"],
+  ["Limits", "Divided tray (wrong walls)", "A storage tray 120 × 80 × 25 mm, open on top, with 2 mm walls and floor, divided into three equal compartments along its length by two 2 mm thick internal walls running the full width and height"],
+  ["Limits", "Pillow block", "A pillow block: a 70 × 30 × 8 mm base plate with two 6.5 mm holes 55 mm apart along its length, and a 36 mm diameter, 30 mm long round boss lying along the 30 mm direction on top, its axis 22 mm above the bottom, with a 22 mm bore through it"],
+  ["Limits", "Vented cover", "A vented cover plate 80 × 50 × 3 mm with a row of eight 3 × 30 mm ventilation slots through it, 8 mm apart, centered on the plate, and four 3.4 mm mounting holes 5 mm from each edge"],
 ];
 
 const STEP_INFO = {
   spec: ["Interpret request", "The LLM turns your prompt into a typed PartSpec"],
   validate: ["Validate spec", "Deterministic dimension and geometry checks"],
   repair: ["Repair spec", "The LLM fixes the spec using the errors above"],
-  codegen: ["Write CadQuery", "General route: the LLM writes a build() module"],
+  codegen: ["Plan build steps", "General route: the LLM writes the part as a feature tree, one CadQuery step at a time"],
   compile: ["Build & verify", "Run CadQuery, export STEP/STL, check measurements"],
   advise: ["Explain failure", "The LLM explains what went wrong and suggests prompts"],
 };
@@ -417,6 +426,7 @@ function frame(dir) {
 
 function setView(name, animate = true) {
   if (!model) return;
+  if (typeof name === "string") markView(name);
   // "fit" keeps the current viewing direction and re-centers/re-frames the part.
   const dir = name === "fit" ? camera.position.clone().sub(controls.target) : new THREE.Vector3(...(Array.isArray(name) ? name : VIEWS[name]));
   const { target, position, dist } = frame(dir.normalize());
@@ -426,7 +436,40 @@ function setView(name, animate = true) {
   else camera.position.copy(position);
 }
 
-document.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
+/* Model picker: a menu built from the hidden #model <select>, which stays the single source of truth. */
+const costMeter = (n) => `<span class="cost" title="Relative cost">${[1, 2, 3].map((k) => `<i class="${k <= n ? "on" : ""}">$</i>`).join("")}</span>`;
+const priceLine = (p) => {
+  const [inp, out] = String(p || "").split("/").map((x) => x.trim());
+  return `<span class="pr">Input <b>${esc(inp)}</b> · Output <b>${esc(out)}</b> <span class="per">per 1M tokens</span></span>`;
+};
+function renderModelPicker() {
+  const sel = $("#model");
+  $("#ms-menu").innerHTML = [...sel.querySelectorAll("optgroup")].map((g) => `<div class="ms-group">${esc(g.label)}</div>` +
+    [...g.children].map((o) => `<button type="button" class="ms-item" role="menuitemradio" aria-checked="${o.value === sel.value}" data-model="${esc(o.value)}">
+      <span class="ck" aria-hidden="true">✓</span><span class="nm">${esc(o.textContent)}</span>${costMeter(+o.dataset.cost)}
+      <span class="ds">${esc(o.dataset.desc)}</span>${priceLine(o.dataset.price)}</button>`).join("")).join("")
+    + `<div class="ms-foot">Input = what the app sends the model; output = what the model writes back. A part typically costs about 1–2¢ with gpt-5.4-mini; retries cost more.</div>`;
+  const cur = sel.selectedOptions[0];
+  $("#ms-cur").innerHTML = `${esc(cur.textContent)}${costMeter(+cur.dataset.cost)}`;
+}
+const setModel = (v) => { $("#model").value = v; renderModelPicker(); };
+$("#ms-menu").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-model]");
+  if (!b) return;
+  setModel(b.dataset.model);
+  $("#modelpick").open = false;
+  $("#modelpick summary").focus();
+});
+renderModelPicker();
+
+document.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => { setView(b.dataset.view); $("#viewsel").open = false; }));
+// The picker's button shows the last view chosen (menu or I/T/F/R keys).
+function markView(name) {
+  const b = document.querySelector(`.view-menu [data-view="${name}"]`);
+  if (!b) return;
+  $("#view-cur").innerHTML = b.querySelector("svg").outerHTML + b.querySelector("span").outerHTML;
+  document.querySelectorAll(".view-menu [data-view]").forEach((x) => x.classList.toggle("on", x === b));
+}
 $("#t-edges").onclick = () => { opts.edges = !opts.edges; applyOpts(); };
 $("#t-wire").onclick = () => { opts.wire = !opts.wire; applyOpts(); };
 $("#t-grid").onclick = () => { opts.grid = !opts.grid; applyOpts(); };
@@ -665,6 +708,18 @@ function specBody(d) {
 }
 
 // Each node's result -> [status, one-line summary, body html, open-by-default]
+// Feature tree of a general-route part: each step, and once built, how it changed the part.
+const OP = { add: ["+", "Adds material"], cut: ["−", "Removes material"], modify: ["~", "Reshapes (shell, fillet…)"] };
+function stepTree(steps, results, failed) {
+  if (!steps?.length) return "";
+  return `<h4>Build steps</h4><ol class="tree">${steps.map((s, i) => {
+    const r = results?.[i], st = failed === i + 1 ? "err" : r ? "ok" : failed && i + 1 > failed ? "skip" : "";
+    const [sym, tip] = OP[s.op] || ["·", s.op];
+    const meta = st === "err" ? "failed" : st === "skip" ? "not run" : r ? `${num(r.volume_mm3)} mm³` : "";
+    return `<li class="${st}"><span class="op op-${esc(s.op)}" title="${esc(tip)}">${sym}</span><span class="lbl">${esc(s.label)}</span><span class="meta">${meta}</span></li>`;
+  }).join("")}</ol>`;
+}
+
 function describe(node, d, run) {
   switch (node) {
     case "spec":
@@ -679,13 +734,16 @@ function describe(node, d, run) {
       return ["err", `${d.errors.length} problem${d.errors.length > 1 ? "s" : ""} found`, errList(d.errors), true];
     case "codegen": {
       if (!d.code) return ["err", "No code returned", `<span class="muted">The model didn't return a valid module.</span>`, true];
-      const lines = d.code.split("\n").length;
-      return ["ok", `${lines} lines${d.attempt ? ` · retry ${d.attempt}` : ""}`, codeBlock(d.code), false];
+      run.planSteps = d.steps;
+      const n = d.steps?.length;
+      const what = n ? `${n} build step${n > 1 ? "s" : ""}` : `${d.code.split("\n").length} lines`;
+      return ["ok", `${what}${d.attempt ? ` · retry ${d.attempt}` : ""}`, stepTree(d.steps) + codeBlock(d.code), false];
     }
     case "compile": {
-      if (!d.ok) return ["err", "Build or verification failed", errList(d.errors), true];
+      const tree = stepTree(run.planSteps, d.step_results, d.failed_step);
+      if (!d.ok) return ["err", d.failed_step ? `Step ${d.failed_step} failed` : "Build or verification failed", errList(d.errors) + tree, true];
       const m = d.metrics;
-      const body = `<h4>Measured</h4><dl class="kv"><dt>bbox</dt><dd>${m.bbox_mm.map((v) => fmt(v)).join(" × ")} mm</dd><dt>volume</dt><dd>${num(m.volume_mm3)} mm³</dd><dt>solids</dt><dd>${m.n_solids}</dd><dt>valid</dt><dd>${m.is_valid ? "yes" : "no"}</dd></dl>`
+      const body = tree + `<h4>Measured</h4><dl class="kv"><dt>bbox</dt><dd>${m.bbox_mm.map((v) => fmt(v)).join(" × ")} mm</dd><dt>volume</dt><dd>${num(m.volume_mm3)} mm³</dd><dt>solids</dt><dd>${m.n_solids}</dd><dt>valid</dt><dd>${m.is_valid ? "yes" : "no"}</dd></dl>`
         + (d.source ? `<h4>Design file</h4>${codeBlock(d.source, d.files.design)}` : "");
       return ["ok", `Valid solid · ${num(m.volume_mm3)} mm³`, body, false];
     }
@@ -752,7 +810,7 @@ function apply(ev, run, live) {
     if (ev.node === "advise") run.advice = ev.data?.advice;
   } else if (ev.type === "done" || ev.type === "error") {
     // What a refinement of this run starts from.
-    if (ev.ok) run.built = { spec: ev.spec, code: ev.code || null };
+    if (ev.ok) run.built = { spec: ev.spec, code: ev.code || null, steps: ev.steps || null };
     finish(ev, run, live);
   }
 }
@@ -862,7 +920,7 @@ async function generate(prompt, parent = null, base = parent?.built || null, roo
   abort = new AbortController();
   const signal = abort.signal;
   try {
-    const res = await fetch("/api/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt: face ? `${prompt}\n\n(Selected face — apply the change to this face: ${face.desc})` : prompt, model: run.model, base_spec: base?.spec, base_code: base?.code }), signal });
+    const res = await fetch("/api/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt: face ? `${prompt}\n\n(Selected face — apply the change to this face: ${face.desc})` : prompt, model: run.model, base_spec: base?.spec, base_code: base?.code, base_steps: base?.steps || undefined }), signal });
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `HTTP ${res.status}`);
     const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
     let buf = "";
@@ -928,7 +986,7 @@ function show(run) {
   current = run;
   resetPipeline(run);
   $("#prompt").value = "";
-  $("#model").value = run.model;
+  if ([...$("#model").options].some((o) => o.value === run.model)) setModel(run.model); // older runs may use a retired model
   run.result = run.lastSpec = run.firstSpec = run.lastErrors = run.advice = undefined;
   run.events.forEach((ev) => apply(ev, run, false));
   const total = run.events.reduce((s, e) => s + (e.ms || 0), 0);
@@ -1010,6 +1068,8 @@ $("#clear-history").onclick = () => {
 document.addEventListener("click", (e) => {
   const dl = $("#downloads");
   if (dl.open && (!dl.contains(e.target) || e.target.closest(".dl-menu a"))) dl.open = false;
+  if ($("#viewsel").open && !$("#viewsel").contains(e.target)) $("#viewsel").open = false;
+  if ($("#modelpick").open && !$("#modelpick").contains(e.target)) $("#modelpick").open = false;
   const t = e.target.closest("button, a");
   if (!t) return;
   if (t.dataset.toggle) { togglePanel(t.dataset.toggle); return; }
@@ -1078,6 +1138,8 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "Escape" && $("#modelpick").open) { $("#modelpick").open = false; $("#modelpick summary").focus(); return; }
+  if (e.key === "Escape" && $("#viewsel").open) { $("#viewsel").open = false; $("#viewsel summary").focus(); return; }
   if (e.key === "Escape" && $("#downloads").open) { $("#downloads").open = false; $("#downloads summary").focus(); return; }
   const k = e.key.toLowerCase();
   const views = { i: "iso", t: "top", f: "front", r: "right" };
