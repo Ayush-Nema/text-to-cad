@@ -9,12 +9,24 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const fmt = (n, d = 2) => (typeof n === "number" ? +n.toFixed(d) : n);
 const num = (n) => (typeof n === "number" ? n.toLocaleString(undefined, { maximumFractionDigits: 1 }) : "—");
 
+// Each was run through the pipeline and builds (except the deliberate out-of-scope one).
 const EXAMPLES = [
-  ["Plate", "A 60×40×8 mm mounting plate with four 4.5 mm through holes 5 mm from each edge, and 1 mm fillets on the vertical edges"],
-  ["Flange", "A round flange 80 mm in diameter and 12 mm thick, with a 30 mm center bore and six 6.6 mm holes on a 60 mm bolt circle"],
-  ["Standoff", "A hexagonal standoff 10 mm across flats and 20 mm long, with a 3.2 mm through hole along its axis"],
-  ["L-bracket", "An L-bracket with a 50×30 mm base, a 40 mm tall upright, 5 mm thick everywhere, and a triangular gusset in the middle"],
-  ["Out of scope", "An M8 bolt 40 mm long with real threads"],
+  ["Plates & blocks", "Mounting plate", "A 60×40×8 mm mounting plate with four 4.5 mm through holes 5 mm from each edge, and 1 mm fillets on the vertical edges"],
+  ["Plates & blocks", "Counterbored block", "A 50×50×20 mm block with a centered counterbored hole: 6.6 mm through hole with an 11 mm diameter counterbore 6.5 mm deep, and 1 mm chamfers on the top edges"],
+  ["Plates & blocks", "Countersunk strip", "A 100×30×6 mm strip with three 4.5 mm countersunk holes in a row along its length, 30 mm apart, with 9 mm diameter 90° countersinks"],
+  ["Plates & blocks", "Pocketed block", "An 80×60×10 mm block with a 60×40 mm rectangular pocket 6 mm deep centered on top, with 4 mm pocket corner radius"],
+  ["Plates & blocks", "Spacer plate", "A square spacer plate 40×40×5 mm with a 20 mm center hole and four 3.4 mm holes on a 30 mm square pattern, and 0.5 mm chamfers on all edges"],
+  ["Round & turned", "Flange", "A round flange 80 mm in diameter and 12 mm thick, with a 30 mm center bore and six 6.6 mm holes on a 60 mm bolt circle"],
+  ["Round & turned", "Washer", "A flat washer with 17 mm outer diameter, 8.4 mm inner diameter and 1.6 mm thickness"],
+  ["Round & turned", "Arc-slot disc", "A disc 60 mm in diameter and 8 mm thick with a 90 degree arc slot between radius 18 mm and 24 mm"],
+  ["Round & turned", "Cone frustum", "A cone frustum with a 40 mm base diameter, 20 mm top diameter and 30 mm height, with a 10 mm through hole along its axis"],
+  ["Round & turned", "Stepped shaft", "A stepped shaft made by revolving a profile: 20 mm diameter for the first 30 mm, then 12 mm diameter for the next 25 mm"],
+  ["Round & turned", "O-ring", "An O-ring (torus) with a 22 mm major radius and a 2 mm minor radius"],
+  ["Prisms & profiles", "Hex standoff", "A hexagonal standoff 10 mm across flats and 20 mm long, with a 3.2 mm through hole along its axis"],
+  ["Prisms & profiles", "Hex nut blank", "A hex nut blank 13 mm across flats and 6.5 mm thick, with an 8 mm through hole"],
+  ["Prisms & profiles", "T-extrusion", "A T-shaped extrusion: a 40 mm wide, 6 mm thick flange on top of a 30 mm tall, 8 mm thick stem, extruded 100 mm long"],
+  ["Free-form", "Enclosure", "A hollow electronics enclosure 80×50×30 mm with 2 mm walls, open on top"],
+  ["Limits", "Threaded bolt", "An M8 bolt 40 mm long with real threads"],
 ];
 
 const STEP_INFO = {
@@ -89,7 +101,7 @@ function applyLight() {
 
 function resize() {
   const { clientWidth: w, clientHeight: h } = viewerEl;
-  renderer.setSize(w, h, false);
+  renderer.setSize(w, h); // also sets the canvas CSS size; without it a 2x display shows the canvas at double size
   camera.aspect = w / h || 1;
   camera.updateProjectionMatrix();
 }
@@ -301,17 +313,42 @@ function applyOpts() {
 }
 
 const VIEWS = { iso: [1, -1, 0.8], top: [0, -1e-3, 1], front: [0, -1, 0], right: [1, 0, 0] };
+const FILL = 0.72; // fraction of the viewer the part's on-screen outline spans (leaves room for overlays)
+// Frame the part from a direction: center its projected outline on screen and fit it on both axes.
+// Projects real vertices (not the bounding box, whose corners overshoot round parts), iterating
+// because perspective makes the outline shift as the camera moves.
+function frame(dir) {
+  const pos = model.geometry.attributes.position, stride = Math.max(1, Math.floor(pos.count / 20000));
+  const pts = [];
+  for (let i = 0; i < pos.count; i += stride) pts.push(new THREE.Vector3().fromBufferAttribute(pos, i));
+  const sphere = model.geometry.boundingSphere ?? (model.geometry.computeBoundingSphere(), model.geometry.boundingSphere);
+  const cam = camera.clone(), target = sphere.center.clone(), v = new THREE.Vector3();
+  const right = new THREE.Vector3(), up = new THREE.Vector3();
+  const tanV = Math.tan(THREE.MathUtils.degToRad(cam.fov / 2));
+  let dist = sphere.radius / Math.min(tanV, tanV * cam.aspect);
+  for (let it = 0; it < 5; it++) {
+    cam.near = dist / 100; cam.far = dist * 100; cam.updateProjectionMatrix();
+    cam.position.copy(dir).multiplyScalar(dist).add(target);
+    cam.lookAt(target); cam.updateMatrixWorld();
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const p of pts) { v.copy(p).project(cam); x0 = Math.min(x0, v.x); x1 = Math.max(x1, v.x); y0 = Math.min(y0, v.y); y1 = Math.max(y1, v.y); }
+    const halfH = dist * tanV, halfW = halfH * cam.aspect;
+    right.setFromMatrixColumn(cam.matrixWorld, 0); up.setFromMatrixColumn(cam.matrixWorld, 1);
+    target.addScaledVector(right, ((x0 + x1) / 2) * halfW).addScaledVector(up, ((y0 + y1) / 2) * halfH);
+    dist *= Math.max((x1 - x0) / 2, (y1 - y0) / 2) / FILL;
+  }
+  return { target, position: dir.clone().multiplyScalar(dist).add(target), dist };
+}
+
 function setView(name, animate = true) {
   if (!model) return;
   // "fit" keeps the current viewing direction and re-centers/re-frames the part.
-  if (name === "fit") VIEWS.fit = camera.position.clone().sub(controls.target).toArray();
-  const sphere = model.geometry.boundingSphere ?? (model.geometry.computeBoundingSphere(), model.geometry.boundingSphere);
-  const dist = sphere.radius / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2)) * 1.15;
-  controls.target.copy(sphere.center);
-  const to = new THREE.Vector3(...VIEWS[name]).normalize().multiplyScalar(dist).add(sphere.center);
+  const dir = name === "fit" ? camera.position.clone().sub(controls.target) : new THREE.Vector3(...VIEWS[name]);
+  const { target, position, dist } = frame(dir.normalize());
+  controls.target.copy(target);
   camera.near = dist / 100; camera.far = dist * 100; camera.updateProjectionMatrix();
-  if (animate) camTween = { from: camera.position.clone(), to, t0: performance.now() };
-  else camera.position.copy(to);
+  if (animate) camTween = { from: camera.position.clone(), to: position, t0: performance.now() };
+  else camera.position.copy(position);
 }
 
 document.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
@@ -648,10 +685,30 @@ function renderHistory() {
   const ul = $("#history-list");
   ul.innerHTML = runs.map((r) => `<li><button class="${r === current ? "active" : ""}" data-run="${r.id}"><span class="dot ${r.status}"></span><span class="txt">${esc(r.prompt)}</span></button></li>`).join("");
   $("#history-empty").classList.toggle("hidden", runs.length > 0);
+  railStatus(current?.status);
 }
 
 /* ---------------- Events ---------------- */
-$("#examples").insertAdjacentHTML("beforeend", EXAMPLES.map(([tag, p]) => `<button class="chip" data-example="${esc(p)}"><span class="tag">${esc(tag)}</span>${esc(p)}</button>`).join(""));
+/* Examples: category tabs over a short list */
+const EX_CATS = [...new Set(EXAMPLES.map((e) => e[0]))];
+let exCat = localStorage.getItem("ttc.exCat");
+if (!EX_CATS.includes(exCat)) exCat = EX_CATS[0];
+function renderExamples() {
+  $("#ex-cats").innerHTML = EX_CATS.map((c) => `<button role="tab" aria-selected="${c === exCat}" data-excat="${esc(c)}">${esc(c)}<span class="n">${EXAMPLES.filter((e) => e[0] === c).length}</span></button>`).join("");
+  $("#ex-list").innerHTML = EXAMPLES.filter((e) => e[0] === exCat).map(([, tag, p]) => `<button class="chip" data-example="${esc(p)}"><span class="tag">${esc(tag)}</span>${esc(p)}</button>`).join("");
+}
+renderExamples();
+
+/* Collapsible side panels */
+function setPanel(side, collapsed) {
+  $("#layout").classList.toggle(`${side}-collapsed`, collapsed);
+  document.querySelectorAll(`[data-toggle="${side}"]`).forEach((b) => b.setAttribute("aria-expanded", String(!collapsed)));
+  localStorage.setItem(`ttc.${side}Collapsed`, collapsed ? "1" : "0");
+}
+const togglePanel = (side) => setPanel(side, !$("#layout").classList.contains(`${side}-collapsed`));
+["left", "right"].forEach((s) => setPanel(s, localStorage.getItem(`ttc.${s}Collapsed`) === "1"));
+// Mirror the current run's status on the collapsed pipeline rail.
+const railStatus = (st) => { $("#rail-status").className = `dot ${st || ""}`; };
 
 $("#prompt-form").addEventListener("submit", (e) => {
   e.preventDefault();
@@ -676,6 +733,8 @@ $("#clear-history").onclick = () => { runs = runs.filter((r) => r.status === "ru
 document.addEventListener("click", (e) => {
   const t = e.target.closest("button, a");
   if (!t) return;
+  if (t.dataset.toggle) { togglePanel(t.dataset.toggle); return; }
+  if (t.dataset.excat) { exCat = t.dataset.excat; localStorage.setItem("ttc.exCat", exCat); renderExamples(); return; }
   if (t.dataset.example) { $("#prompt").value = t.dataset.example; generate(t.dataset.example); }
   else if (t.dataset.run) { const r = runs.find((x) => x.id === t.dataset.run); if (r && r !== current) show(r); }
   else if (t.classList.contains("step-head")) {
@@ -728,6 +787,8 @@ document.addEventListener("keydown", (e) => {
   else if (k === "+" || k === "=") nudge("in", false, 2);
   else if (k === "-") nudge("out", false, 2);
   else if (k === "0") setView("fit");
+  else if (k === "[") togglePanel("left");
+  else if (k === "]") togglePanel("right");
   else if (k === "escape" && pinnedFace >= 0) clearFace(true);
   else if (k === "escape") newPart();
   else if (k === "/") { e.preventDefault(); $("#prompt").focus(); }

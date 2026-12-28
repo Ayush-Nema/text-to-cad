@@ -29,9 +29,13 @@
   </div>
 </header>
 
-<main class="layout">
+<main class="layout" id="layout">
   <!-- Left: prompt + history -->
-  <aside class="panel left">
+  <aside class="panel left" id="panel-left">
+    <button class="rail" data-toggle="left" aria-expanded="false" aria-controls="left-body" title="Show prompt panel ([)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg><span class="rail-label">Prompt &amp; examples</span></button>
+    <div class="panel-top"><span class="panel-title">Create</span>
+  <button class="collapse-btn" data-toggle="left" aria-expanded="true" aria-controls="left-body" title="Hide panel ([)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button></div>
+    <div class="panel-body" id="left-body">
     <form id="prompt-form" class="composer">
       <label for="prompt" class="label">Describe a part</label>
       <textarea id="prompt" rows="5" placeholder="e.g. A 60×40×8 mm mounting plate with four M4 through holes 5 mm from each edge and 1 mm fillets on vertical edges"></textarea>
@@ -43,6 +47,8 @@
 
     <section class="examples" id="examples">
       <div class="label">Try an example</div>
+      <div class="ex-cats" id="ex-cats" role="tablist" aria-label="Example categories"></div>
+      <div class="ex-list" id="ex-list" role="tabpanel"></div>
     </section>
 
     <section class="history">
@@ -50,6 +56,7 @@
       <ul id="history-list"></ul>
       <p id="history-empty" class="muted small">Parts you generate appear here.</p>
     </section>
+    </div>
   </aside>
 
   <!-- Center: viewer -->
@@ -120,16 +127,14 @@
   </section>
 
   <!-- Right: pipeline -->
-  <aside class="panel right">
-    <div class="pipe-head">
-      <div>
-        <div class="label">Pipeline</div>
-        <div id="run-title" class="run-title muted">No run yet</div>
-      </div>
-      <div class="pipe-meta"><span id="route-badge" class="badge hidden"></span><span id="timer" class="mono muted"></span></div>
-    </div>
+  <aside class="panel right" id="panel-right">
+    <button class="rail" data-toggle="right" aria-expanded="false" aria-controls="right-body" title="Show pipeline panel (])"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg><span class="dot" id="rail-status"></span><span class="rail-label">Pipeline</span></button>
+    <div class="panel-top"><button class="collapse-btn" data-toggle="right" aria-expanded="true" aria-controls="right-body" title="Hide panel (])"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button><span class="panel-title">Pipeline</span><div class="pipe-meta"><span id="route-badge" class="badge hidden"></span><span id="timer" class="mono muted"></span></div></div>
+    <div class="panel-body" id="right-body">
+    <div class="pipe-head"><div id="run-title" class="run-title muted">No run yet</div></div>
     <ol id="steps" class="steps"></ol>
     <div id="outcome"></div>
+    </div>
   </aside>
 </main>
 
